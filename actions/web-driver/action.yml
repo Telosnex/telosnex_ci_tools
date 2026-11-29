@@ -14,9 +14,14 @@
 # With `run`, it also runs that command (flutter drive) with a watchdog, and
 # runs it again, up to 3 times, only when the driver could not start a
 # browser session (safaridriver sometimes times out launching Safari). The
-# app never ran then. Other failures are final, except one: when the run
-# printed "All tests passed." and only closing the browser session failed
-# afterwards (an adb timeout on Android), it passes with a warning.
+# app never ran then. It also runs it again once when the connection to the
+# driver broke before the page logged anything ("Driver extension has not
+# been initialized correctly" from a socket error, and an empty console):
+# the app never ran then either. Before a new attempt, a safaridriver that
+# does not answer is started again. Other failures are final, except one:
+# when the run printed "All tests passed." and only closing the browser
+# session failed afterwards (an adb timeout on Android), it passes with a
+# warning.
 #
 # "All tests passed." from flutter drive is not enough on its own:
 # integrationDriver reports only IntegrationTestWidgetsFlutterBinding.results,
@@ -178,6 +183,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         BROWSER: ${{ inputs.browser }}
+        PORT: ${{ inputs.port }}
         WATCH_RUN: ${{ inputs.run }}
         WATCH_IDLE_MINUTES: ${{ inputs.idle-minutes }}
         WATCH_RUN_MINUTES: ${{ inputs.run-minutes }}
@@ -202,14 +208,41 @@ runs:
         fi
         limit=''
         if [[ -n "$WATCH_RUN_MINUTES" ]]; then limit=$(( WATCH_RUN_MINUTES * 60 )); fi
-        for attempt in 1 2 3; do
+        # Starts safaridriver again when it does not answer, and waits for it.
+        ensure_driver() {
+          curl -sf --max-time 5 "http://127.0.0.1:$PORT/status" > /dev/null && return 0
+          case "$BROWSER" in
+            safari|ios-safari) ;;
+            *) echo "::warning::$BROWSER: the driver does not answer."; return 0 ;;
+          esac
+          echo "::warning::$BROWSER: safaridriver does not answer; starting it again."
+          pkill -x safaridriver 2> /dev/null || true
+          safaridriver --port "$PORT" >> "$LOGS/driver.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -sf --max-time 2 "http://127.0.0.1:$PORT/status" > /dev/null && return 0
+            sleep 1
+          done
+          echo "::warning::$BROWSER: safaridriver did not answer after 30 s."
+        }
+        broken_connection_retried=''
+        for attempt in 1 2 3 4; do
           out="$LOGS/run_$attempt.log"
           status=0
           "$dart_exe" "$GITHUB_ACTION_PATH/../watch/watch.dart" --idle "$(( WATCH_IDLE_MINUTES * 60 ))" --limit "$limit" \
             -- "$bash_exe" -eo pipefail -c "$WATCH_RUN" 2>&1 | tee "$out" || status=$?
-          grep -q "SessionNotCreatedException" "$out" || break
-          echo "::warning::$BROWSER: the driver could not start a session (attempt $attempt)"
+          [[ "$status" != 0 && "$attempt" -lt 4 ]] || break
+          if grep -q "SessionNotCreatedException" "$out" && [[ "$attempt" -lt 3 ]]; then
+            echo "::warning::$BROWSER: the driver could not start a session (attempt $attempt)"
+          elif [[ -z "$broken_connection_retried" && ! -s "$TELOSNEX_WEB_TEST_CONSOLE" ]] &&
+            grep -q "Driver extension has not been initialized correctly" "$out" &&
+            grep -qE "SocketException|Connection (refused|reset)|Broken pipe" "$out"; then
+            broken_connection_retried=1
+            echo "::warning::$BROWSER: the connection to the driver broke before the page logged anything (attempt $attempt)"
+          else
+            break
+          fi
           sleep 10
+          ensure_driver
         done
         if [[ "$status" != 0 ]] && grep -q '^All tests passed\.' "$out" &&
           grep -qE 'parseDeleteSessionResponse|WebDriver\.quit' "$out"; then

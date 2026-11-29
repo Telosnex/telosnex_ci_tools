@@ -5,6 +5,12 @@
 #   Safari through it. Older package:test opened a local redirect.html that
 #   Safari refuses without a prompt; use 1.33+, and remove override_platforms
 #   Safari launchers (1.33 runs them as safaridriver, and they exit 64).
+#   package:test starts its own safaridriver for each browser, and gives it
+#   about 1 s to answer (7 tries, 200 ms apart). On a busy runner the first
+#   start can be slower: "Failed to run Safari: Connection refused". So the
+#   action first starts safaridriver once and opens a Safari session (a
+#   warm-up), and runs dart test again, once, when package:test could not
+#   start or reach Safari.
 # - chrome needs nothing.
 name: dart test browser
 description: dart test -p chrome|firefox|safari on a runner, with what each browser needs.
@@ -36,8 +42,37 @@ runs:
         COMPILER: ${{ inputs.compiler }}
         ARGS: ${{ inputs.args }}
       run: |
+        logs=$(mktemp -d "$RUNNER_TEMP/dart-test-browser.XXXXXX")
+        # Starts safaridriver, waits until it answers, and opens and closes
+        # one Safari session. A failure is only a warning: dart test tries.
+        warm_safari() {
+          local port=4445 pid ok='' session='' start=$SECONDS
+          safaridriver --port "$port" >> "$logs/safaridriver_warm_up.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 1 60); do
+            if curl -sf --max-time 2 "http://127.0.0.1:$port/status" > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          if [[ -n "$ok" ]]; then
+            session=$(curl -sf --max-time 120 -H 'Content-Type: application/json' \
+              -d '{"capabilities": {"alwaysMatch": {"browserName": "Safari"}}}' \
+              "http://127.0.0.1:$port/session" | jq -r '.value.sessionId // empty') || true
+            if [[ -n "$session" ]]; then
+              curl -sf --max-time 30 -X DELETE "http://127.0.0.1:$port/session/$session" > /dev/null || true
+            fi
+          fi
+          kill "$pid" 2> /dev/null || true
+          wait "$pid" 2> /dev/null || true
+          if [[ -n "$session" ]]; then
+            echo "Safari warm-up: safaridriver opened a session in $(( SECONDS - start )) s"
+          else
+            echo "::warning::Safari warm-up: no session in $(( SECONDS - start )) s (safaridriver $([[ -n "$ok" ]] && echo answered || echo 'did not answer')); dart test tries."
+            cat "$logs/safaridriver_warm_up.log" || true
+          fi
+        }
         read -r -a extra <<< "$ARGS"
         run=(dart test -p "$PLATFORM" -c "$COMPILER" -r expanded "${extra[@]}")
+        attempts=1
         case "$PLATFORM-$RUNNER_OS" in
           firefox-Linux)
             if ! command -v xvfb-run > /dev/null; then
@@ -48,7 +83,20 @@ runs:
             ;;
           safari-macOS)
             sudo safaridriver --enable
+            attempts=2
             ;;
         esac
-        echo "+ ${run[*]}"
-        "${run[@]}"
+        for attempt in $(seq 1 "$attempts"); do
+          if [[ "$PLATFORM-$RUNNER_OS" == safari-macOS ]]; then warm_safari; fi
+          echo "+ ${run[*]}"
+          out="$logs/run_$attempt.log"
+          status=0
+          "${run[@]}" 2>&1 | tee "$out" || status=$?
+          [[ "$status" != 0 && "$attempt" -lt "$attempts" ]] || break
+          # The messages of package:test 1.33 (browser.dart, safari.dart,
+          # browser_manager.dart) when Safari did not start or connect.
+          grep -qE 'Failed to (run Safari|start safaridriver)|Safari exited before connecting' "$out" || break
+          echo "::warning::Safari: package:test could not start or reach Safari (attempt $attempt); trying again."
+          sleep 10
+        done
+        exit "$status"
