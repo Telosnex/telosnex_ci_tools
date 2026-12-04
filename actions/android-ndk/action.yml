@@ -1,0 +1,76 @@
+# Installs the Android NDK of a Flutter app where the Android Gradle plugin
+# looks for it ($ANDROID_HOME/ndk/<version>), so the Gradle build does not
+# download it. The zip comes from the Actions cache, or from Google's
+# repository with retries and its SHA-1 checked.
+#
+# Gradle installs a missing NDK with sdkmanager, which does not retry: a
+# truncated zip from Google ("Error on ZipFile unknown archive") failed an
+# Android build. GitHub's ubuntu-24.04 image has NDK 27.3, 29.0 and 30.0, not
+# Flutter's default 28.2.
+#
+# Run actions/setup-flutter first. Use it before the first Gradle build.
+# actions/android-test-apks runs the same steps itself.
+name: Android NDK
+description: Installs the Android NDK of a Flutter app from the Actions cache, or from Google with retries.
+
+inputs:
+  app:
+    description: >-
+      The Flutter app: the NDK is the ndkVersion of its
+      android/app/build.gradle[.kts] (flutter.ndkVersion: Flutter's default).
+      Used when version is empty.
+    required: false
+    default: example
+  version:
+    description: The NDK version (for example 28.2.13676358), in place of the app's.
+    required: false
+    default: ''
+
+outputs:
+  version:
+    description: The NDK version, or empty if the app sets none.
+    value: ${{ steps.ndk.outputs.version }}
+  ndk-home:
+    description: The NDK directory, or empty if the app sets no NDK.
+    value: ${{ steps.ndk.outputs.ndk-home }}
+
+runs:
+  using: composite
+  steps:
+    - id: ndk
+      name: NDK version
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        if [[ "$RUNNER_OS" != Linux || "$RUNNER_ARCH" != X64 ]]; then
+          echo "::error::android-ndk needs an x64 Linux runner, not $RUNNER_OS $RUNNER_ARCH."
+          exit 1
+        fi
+        command -v dart > /dev/null || { echo '::error::Run actions/setup-flutter first.'; exit 1; }
+        if [[ -n "$VERSION" ]]; then
+          dart "$GITHUB_ACTION_PATH/android_ndk.dart" version --version "$VERSION" | tee -a "$GITHUB_OUTPUT"
+        else
+          dart "$GITHUB_ACTION_PATH/android_ndk.dart" version --app "$APP" | tee -a "$GITHUB_OUTPUT"
+        fi
+    - id: cache
+      if: steps.ndk.outputs.version != '' && steps.ndk.outputs.installed != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/android-ndk
+        key: android-ndk-${{ steps.ndk.outputs.version }}-linux
+    - if: steps.ndk.outputs.version != '' && steps.ndk.outputs.installed != 'true'
+      name: Install the NDK
+      shell: bash
+      env:
+        VERSION: ${{ steps.ndk.outputs.version }}
+      run: dart "$GITHUB_ACTION_PATH/android_ndk.dart" install "$VERSION" "$RUNNER_TEMP/android-ndk"
+    # Saved now, not at the end of the job: actions/cache saves only after a
+    # job that passed.
+    - if: steps.ndk.outputs.version != '' && steps.ndk.outputs.installed != 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/android-ndk
+        key: android-ndk-${{ steps.ndk.outputs.version }}-linux

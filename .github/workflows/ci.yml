@@ -188,6 +188,23 @@ jobs:
             integration_test/pass.dart
             integration_test/fail.dart
           gradle-wrappers: build/fixture/android/gradle/wrapper/gradle-wrapper.properties
+      # android-test-apks installed the NDK of the fixture app
+      # (flutter.ndkVersion, which the image does not have) before Gradle.
+      - id: ndk
+        uses: ./actions/android-ndk
+        with:
+          app: build/fixture
+      - name: The NDK of the fixture app is installed
+        env:
+          VERSION: ${{ steps.ndk.outputs.version }}
+          NDK_HOME: ${{ steps.ndk.outputs.ndk-home }}
+        run: |
+          flutter_ndk=$(sed -nE 's/.*val ndkVersion: String = "([^"]+)".*/\1/p' \
+            "$(dirname "$(readlink -f "$(command -v flutter)")")/../packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt")
+          echo "Flutter's NDK: $flutter_ndk; the action's: $VERSION in $NDK_HOME"
+          test -n "$flutter_ndk" && test "$VERSION" = "$flutter_ndk"
+          test "$NDK_HOME" = "$ANDROID_HOME/ndk/$VERSION"
+          grep -qx "Pkg.Revision = $VERSION" "$NDK_HOME/source.properties"
 
   android-arm64-container:
     name: Android ARM64 container
