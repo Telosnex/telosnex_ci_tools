@@ -71,9 +71,9 @@ jobs:
       # Also registers PUB_TOKEN as the pub.dev credential. Its token can
       # expire before the upload: Publish requests a new one.
       - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d # v1.8.1
-      - uses: Telosnex/telosnex_ci_tools/actions/setup-flutter@dfe81bbdbc93ebc53bd30e205410d7552615a2b4 # self
+      - uses: Telosnex/telosnex_ci_tools/actions/setup-flutter@f951ff8edf8dd192bf0838d87f6da74483615073 # self
       - id: rename
-        uses: Telosnex/telosnex_ci_tools/actions/publish-rename@dfe81bbdbc93ebc53bd30e205410d7552615a2b4 # self
+        uses: Telosnex/telosnex_ci_tools/actions/publish-rename@f951ff8edf8dd192bf0838d87f6da74483615073 # self
         with:
           tag: ${{ inputs.tag || github.ref_name }}
           repository: ${{ github.server_url }}/${{ github.repository }}
@@ -129,7 +129,7 @@ jobs:
           dart pub global run pana --no-warning --exit-code-threshold "$MAX_LOST" "$copy"
       # A Kiln package: the files that pub uploads must compute the key of
       # the manifest, or every app's kiln:check rejects this version.
-      - uses: Telosnex/telosnex_ci_tools/actions/published-key@dfe81bbdbc93ebc53bd30e205410d7552615a2b4 # self
+      - uses: Telosnex/telosnex_ci_tools/actions/published-key@f951ff8edf8dd192bf0838d87f6da74483615073 # self
         with:
           working-directory: ${{ steps.rename.outputs.package }}
       - name: Publish
