@@ -107,7 +107,7 @@ defaults:
     shell: bash
 
 env:
-  NDK_VERSION: 28.2.13676358
+  NDK_VERSION: 30.0.16248370
   PACKAGE: ${{ inputs.package }}
   WEB_RUNNER: ubuntu-24.04
 
