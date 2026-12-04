@@ -6,7 +6,7 @@
 # Each APK runs its test file when launched and logs flutter_test's result
 # line; the app needs no androidTest code. It also checks that the 64-bit
 # native libraries of the first APK work with 16 KB memory pages
-# (page_alignment.dart).
+# (page_alignment.dart). It installs the app's NDK first (actions/android-ndk).
 #
 # Run actions/setup-flutter and flutter pub get first. The APKs and
 # apks.tsv (file, package, activity, test file) are uploaded as the
@@ -40,6 +40,12 @@ inputs:
     description: The name of the uploaded artifact.
     required: false
     default: android-test-apks
+  install-ndk:
+    description: >-
+      Install the app's NDK first, as actions/android-ndk does, so Gradle does
+      not download it.
+    required: false
+    default: 'true'
   gradle-wrappers:
     description: >-
       Git pathspecs (one per line) of the gradle-wrapper.properties files whose
@@ -63,6 +69,32 @@ runs:
           exit 1
         fi
         command -v flutter > /dev/null || { echo '::error::Run actions/setup-flutter first.'; exit 1; }
+    # The steps of actions/android-ndk (see there).
+    - id: ndk
+      if: inputs.install-ndk == 'true'
+      name: NDK version
+      shell: bash
+      env:
+        APP: ${{ inputs.working-directory }}
+      run: dart "$GITHUB_ACTION_PATH/../android-ndk/android_ndk.dart" version --app "$APP" | tee -a "$GITHUB_OUTPUT"
+    - id: ndk-cache
+      if: steps.ndk.outputs.version != '' && steps.ndk.outputs.installed != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/android-ndk
+        key: android-ndk-${{ steps.ndk.outputs.version }}-linux
+    - if: steps.ndk.outputs.version != '' && steps.ndk.outputs.installed != 'true'
+      name: Install the NDK
+      shell: bash
+      env:
+        VERSION: ${{ steps.ndk.outputs.version }}
+      run: dart "$GITHUB_ACTION_PATH/../android-ndk/android_ndk.dart" install "$VERSION" "$RUNNER_TEMP/android-ndk"
+    - if: steps.ndk.outputs.version != '' && steps.ndk.outputs.installed != 'true' && steps.ndk-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/android-ndk
+        key: android-ndk-${{ steps.ndk.outputs.version }}-linux
     # The Gradle wrapper downloads its distribution from GitHub releases with
     # no retry: see actions/android-emulator.
     - name: Gradle distributions

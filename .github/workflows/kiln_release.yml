@@ -191,14 +191,15 @@ jobs:
       - name: Set paths
         run: echo "OUT=$RUNNER_TEMP/kiln" >> "$GITHUB_ENV"
 
-      - name: Install the Android NDK
+      - id: ndk
         if: startsWith(matrix.target, 'android-')
-        run: |
-          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;$NDK_VERSION" > /dev/null
-          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
-          test -d "$ndk"
-          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        uses: Telosnex/telosnex_ci_tools/actions/android-ndk@dfe81bbdbc93ebc53bd30e205410d7552615a2b4 # self
+        with:
+          version: ${{ env.NDK_VERSION }}
+      - if: startsWith(matrix.target, 'android-')
+        env:
+          NDK_HOME: ${{ steps.ndk.outputs.ndk-home }}
+        run: echo "ANDROID_NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
 
       # flutter pub get also downloads sky_engine, which dart pub get needs.
       - run: flutter pub get --no-example
