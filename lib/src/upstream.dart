@@ -32,6 +32,9 @@
 ///   repository), only commits that change one of them count.
 /// - `run`: a bash command, run in the package. Exit 0: up to date; 1: an
 ///   update, and its output says which; other: an error.
+/// - `android-sdk`: a package of Google's Android SDK repository (`ndk`,
+///   `cmake`, `build-tools`). An update is a stable version (`<package>;<v>`
+///   in the stable channel) newer than the pin at the `alert` level.
 ///
 /// `pin` is a value, or `{file, pattern}`: the first group of the first
 /// match of `pattern` in `file`. So the pin stays where the build reads it.
@@ -104,6 +107,54 @@ final class BranchSource extends UpstreamSource {
   final List<String> paths;
 }
 
+/// Google's Android SDK repository: every package, its versions and channels.
+const androidSdkRepository =
+    'https://dl.google.com/android/repository/repository2-3.xml';
+
+final class AndroidSdkSource extends UpstreamSource {
+  AndroidSdkSource(
+    super.name, {
+    required this.package,
+    required this.pin,
+    required this.alert,
+    this.seen,
+  });
+
+  /// The package path before `;`: `ndk` for `ndk;28.2.13676358`.
+  final String package;
+  final String pin;
+  final AlertLevel alert;
+  final String? seen;
+
+  /// The source as a `tags` source over [androidSdkTags].
+  TagsSource get asTags => TagsSource(
+    name,
+    url: androidSdkRepository,
+    pin: pin,
+    version: RegExp('^${RegExp.escape(package)};(\\d+(?:\\.\\d+)*)\$'),
+    alert: alert,
+    seen: seen,
+  );
+}
+
+/// The stable versions of every package of Google's repository2-3.xml
+/// [xml], as tags: `ndk;28.2.13676358` to ''.
+Map<String, String> androidSdkTags(String xml) {
+  final stable = RegExp(
+    r'<channel id="([^"]+)">stable</channel>',
+  ).firstMatch(xml)?[1];
+  if (stable == null) {
+    throw UpstreamException('$androidSdkRepository has no stable channel.');
+  }
+  return {
+    for (final m in RegExp(
+      r'<remotePackage path="([^"]+)">(.*?)</remotePackage>',
+      dotAll: true,
+    ).allMatches(xml))
+      if (m[2]!.contains('<channelRef ref="$stable"/>')) m[1]!: '',
+  };
+}
+
 final class RunSource extends UpstreamSource {
   RunSource(super.name, this.command);
   final String command;
@@ -152,10 +203,15 @@ UpstreamSource _source(Object? entry, int index, String root) {
   if (name is! String || name.isEmpty) {
     throw UpstreamException('$upstreamFile: source ${index + 1} has no name.');
   }
-  final kinds = ['tags', 'branch', 'run'].where(entry.containsKey).toList();
+  final kinds = [
+    'tags',
+    'branch',
+    'run',
+    'android-sdk',
+  ].where(entry.containsKey).toList();
   if (kinds.length != 1) {
     throw UpstreamException(
-      '$name: needs exactly one of tags, branch, run (has '
+      '$name: needs exactly one of tags, branch, run, android-sdk (has '
       '${kinds.isEmpty ? 'none' : kinds.join(', ')}).',
     );
   }
@@ -166,9 +222,33 @@ UpstreamSource _source(Object? entry, int index, String root) {
     throw UpstreamException('$name: $key must be a string.');
   }
 
+  AlertLevel alert() {
+    final level = text('alert') ?? 'minor';
+    return AlertLevel.values.firstWhere(
+      (l) => l.name == level,
+      orElse: () => throw UpstreamException(
+        '$name: alert must be major, minor or patch.',
+      ),
+    );
+  }
+
   switch (kinds.single) {
     case 'run':
       return RunSource(name, text('run')!);
+    case 'android-sdk':
+      final package = text('android-sdk')!;
+      if (!RegExp(r'^[a-z][a-z0-9-]*$').hasMatch(package)) {
+        throw UpstreamException(
+          '$name: android-sdk is a package name such as ndk or cmake.',
+        );
+      }
+      return AndroidSdkSource(
+        name,
+        package: package,
+        pin: readPin(entry['pin'], root, name),
+        alert: alert(),
+        seen: text('seen'),
+      );
     case 'tags':
       final pattern = text('version') ?? _defaultVersion;
       final RegExp version;
@@ -177,18 +257,12 @@ UpstreamSource _source(Object? entry, int index, String root) {
       } on FormatException catch (e) {
         throw UpstreamException('$name: version is not a regex: ${e.message}');
       }
-      final alert = text('alert') ?? 'minor';
       return TagsSource(
         name,
         url: text('tags')!,
         pin: readPin(entry['pin'], root, name),
         version: version,
-        alert: AlertLevel.values.firstWhere(
-          (l) => l.name == alert,
-          orElse: () => throw UpstreamException(
-            '$name: alert must be major, minor or patch.',
-          ),
-        ),
+        alert: alert(),
         seen: text('seen'),
       );
     default:

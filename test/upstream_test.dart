@@ -312,6 +312,79 @@ sources:
     });
   });
 
+  group('android-sdk', () {
+    const xml = '''
+<sdk:sdk-repository>
+  <channel id="channel-0">stable</channel>
+  <channel id="channel-1">beta</channel>
+  <remotePackage path="ndk;28.2.13676358"><channelRef ref="channel-0"/></remotePackage>
+  <remotePackage path="ndk;29.0.14206865"><channelRef ref="channel-0"/></remotePackage>
+  <remotePackage path="ndk;30.0.16248370"><channelRef ref="channel-0"/></remotePackage>
+  <remotePackage path="ndk;31.0.1"><channelRef ref="channel-1"/></remotePackage>
+  <remotePackage path="cmake;4.1.2"><channelRef ref="channel-0"/></remotePackage>
+  <remotePackage path="ndk-bundle"><channelRef ref="channel-0"/></remotePackage>
+</sdk:sdk-repository>
+''';
+
+    AndroidSdkSource source(String extra) {
+      File(
+        p.join(root.path, 'build.gradle'),
+      ).writeAsStringSync('android {\n    ndkVersion "28.2.13676358"\n}\n');
+      return parse('''
+sources:
+  - name: Android NDK
+    android-sdk: ndk
+    pin: {file: build.gradle, pattern: 'ndkVersion "([0-9.]+)"'}
+$extra''').single
+          as AndroidSdkSource;
+    }
+
+    test('stable versions of the package newer than the pin', () {
+      final r = checkTags(source('').asTags, androidSdkTags(xml));
+      expect(r.status, UpstreamStatus.update);
+      expect(
+        r.summary,
+        'Pinned 28.2.13676358; newest 30.0.16248370 (2 newer release(s), '
+        'alerting on minor changes).',
+      );
+      expect(r.detail, 'ndk;29.0.14206865\nndk;30.0.16248370');
+      expect(
+        upstreamNote('Android NDK: update', r.summary),
+        'Android NDK 28.2.13676358 → 30.0.16248370',
+      );
+    });
+
+    test('alert and seen', () {
+      expect(
+        checkTags(
+          source('    seen: 30.0.16248370\n').asTags,
+          androidSdkTags(xml),
+        ).status,
+        UpstreamStatus.upToDate,
+      );
+      expect(
+        checkTags(
+          source('    alert: major\n    seen: 30.0.1\n').asTags,
+          androidSdkTags(xml),
+        ).status,
+        UpstreamStatus.upToDate,
+      );
+    });
+
+    test('parse errors', () {
+      expect(
+        () => parse(
+          'sources:\n  - name: X\n    android-sdk: "ndk;28"\n    pin: 1\n',
+        ),
+        throwsA(isA<UpstreamException>()),
+      );
+      expect(
+        () => androidSdkTags('<sdk:sdk-repository/>'),
+        throwsA(isA<UpstreamException>()),
+      );
+    });
+  });
+
   test('run: exit 0 is up to date, 1 an update, others an error', () async {
     Future<UpstreamStatus> run(String c) async =>
         (await checkRun(RunSource('R', c), root.path)).status;

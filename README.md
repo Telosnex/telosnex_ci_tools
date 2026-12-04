@@ -207,11 +207,17 @@ sources:
     lag_days: 30                                  # alert when the oldest commit not taken is this old
   - name: 3 upstreams                            # a command that checks several: how many
     run: dart .github/vendor_watch.dart           # exit 0: up to date, 1: update, other: error
+  - name: Android NDK
+    android-sdk: ndk                              # a package of Google's Android SDK repository: stable versions
+    pin: {file: example/android/app/build.gradle, pattern: 'ndkVersion "([0-9.]+)"'}
 ```
 
 - `pin` is a value, or the first group of `pattern` in `file`. Point it at
   the file that the build reads, so that there is one pin.
 - A `tags` pin is a version, or the commit of a version tag.
+- An `android-sdk` source (`ndk`, `cmake`, `build-tools`, ...) reads
+  Google's repository2-3.xml: an update is a newer version in the stable
+  channel. `alert` and `seen` work as for `tags`.
 - `seen` skips an update: a version (`tags`) or a commit (`branch`) to treat
   as taken. The alert comes back with the next newer one.
 - `paths` (`branch` only) limits the alert to commits that change those

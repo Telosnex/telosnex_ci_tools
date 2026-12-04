@@ -6,6 +6,7 @@
 /// GITHUB_STEP_SUMMARY when it is set.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -29,12 +30,18 @@ Future<void> main(List<String> args) async {
     return;
   }
   final github = await GitHubReader.fromEnvironment();
+  // Fetched once, by the first android-sdk source.
+  final xml = _Lazy(() => _get(androidSdkRepository));
   final results = <UpstreamResult>[];
   try {
     for (final source in sources) {
       try {
         results.add(switch (source) {
           TagsSource() => checkTags(source, await _lsRemote(source.url)),
+          AndroidSdkSource() => checkTags(
+            source.asTags,
+            androidSdkTags(await xml.value),
+          ),
           BranchSource() => await checkBranch(source, github.getJson),
           RunSource() => await checkRun(source, root),
         });
@@ -83,4 +90,29 @@ Future<Map<String, String>> _lsRemote(String url) async {
     throw UpstreamException('git ls-remote $url: ${'${r.stderr}'.trim()}');
   }
   return parseLsRemote(r.stdout as String);
+}
+
+final class _Lazy<T> {
+  _Lazy(this._compute);
+  final Future<T> Function() _compute;
+  late final Future<T> value = _compute();
+}
+
+Future<String> _get(String url) async {
+  final client = HttpClient();
+  try {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        final response = await (await client.getUrl(Uri.parse(url))).close();
+        final body = await response.transform(utf8.decoder).join();
+        if (response.statusCode == 200) return body;
+        throw UpstreamException('$url: HTTP ${response.statusCode}');
+      } on Exception {
+        if (attempt == 3) rethrow;
+        await Future<void>.delayed(const Duration(seconds: 10));
+      }
+    }
+  } finally {
+    client.close();
+  }
 }
