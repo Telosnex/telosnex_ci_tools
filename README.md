@@ -43,7 +43,7 @@ The shared GitHub Actions workflows, composite actions and CI conventions of the
 | Rule | Requirement |
 |---|---|
 | `file-name` | The workflow file names are in snake_case and end with `.yml`. |
-| `name` | The workflow `name:` is in sentence case. `Native release`, not `native release` or `Native Release`. |
+| `name` | The workflow `name:` is in sentence case. `Native release`, not `native release` or `Native Release`. Product names in `kProperNouns` (`Snap`, `Flatpak`) keep their capital: `Linux Snap`. |
 | `name-matches-file` | The `name:` is the file name in sentence case. `native_release.yml` is `Native release`. Acronyms such as `CUDA` can be in capitals. |
 | `permissions` | Each workflow sets the top-level `permissions`. |
 | `timeout` | Each job sets `timeout-minutes`. |

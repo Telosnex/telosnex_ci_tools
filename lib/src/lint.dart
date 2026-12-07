@@ -482,8 +482,13 @@ String nameForFile(String fileName) {
   ].join(' ');
 }
 
+/// Product names that are one capitalized word. Sentence case keeps their
+/// capital: `Linux Snap` is not Title Case.
+const kProperNouns = {'Flatpak', 'Snap'};
+
 /// Null if [name] is in sentence case: a capital first letter, no Title Case,
-/// no period at the end. Acronyms such as CUDA are allowed.
+/// no period at the end. Acronyms such as CUDA and the product names of
+/// [kProperNouns] are allowed.
 String? nameProblem(String name) {
   final startsUpper = RegExp(r'^[A-Z0-9]');
   if (!startsUpper.hasMatch(name)) {
@@ -495,10 +500,11 @@ String? nameProblem(String name) {
   // Capitalized words only: product names with inner capitals (BoringSSL,
   // macOS, WebGPU) and acronyms are not Title Case.
   final capitalized = RegExp(r'^[A-Z][a-z0-9.\-]*$');
-  final titleWords = words
-      .skip(1)
-      .where((w) => capitalized.hasMatch(w) && !acronym.hasMatch(w));
-  if (words.length > 1 && titleWords.length == words.length - 1) {
+  final rest = words.skip(1).where((w) => !kProperNouns.contains(w));
+  final titleWords = rest.where(
+    (w) => capitalized.hasMatch(w) && !acronym.hasMatch(w),
+  );
+  if (rest.isNotEmpty && titleWords.length == rest.length) {
     return 'Write the name "$name" in sentence case.';
   }
   return null;

@@ -49,6 +49,13 @@ void main() {
       expect(nameProblem('Native release.'), isNotNull);
     });
 
+    test('product names keep their capital', () {
+      expect(nameProblem('Linux Snap'), isNull);
+      expect(nameProblem('Linux Flatpak'), isNull);
+      expect(nameProblem('Snap release'), isNull);
+      expect(nameProblem('Linux Snap Release'), isNotNull);
+    });
+
     test('matches the file name', () {
       expect(nameForFile('native_release.yml'), 'Native release');
       expect(_rules('cuda_pack.yml', _workflow(name: 'CUDA pack')), isEmpty);
