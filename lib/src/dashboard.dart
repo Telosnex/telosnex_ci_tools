@@ -216,6 +216,211 @@ final class PubDrift {
   };
 }
 
+/// A workflow of the default branch with `on: schedule`, and its newest
+/// scheduled run.
+final class ScheduledWorkflow {
+  const ScheduledWorkflow({
+    required this.file,
+    required this.name,
+    required this.crons,
+    this.lastRunAt,
+    this.lastRunUrl,
+    this.since,
+    this.state = 'active',
+  });
+
+  final String file;
+  final String name;
+  final List<String> crons;
+
+  /// When its newest scheduled run was created; null when it has none.
+  final DateTime? lastRunAt;
+  final String? lastRunUrl;
+
+  /// When GitHub first saw the workflow: the clock of a workflow with no
+  /// scheduled run yet.
+  final DateTime? since;
+
+  /// GitHub's state of the workflow: active, disabled_inactivity (GitHub
+  /// turned the schedule off after 60 days without activity),
+  /// disabled_manually.
+  final String state;
+
+  Map<String, Object?> toJson() => {
+    'workflow': file,
+    'name': name,
+    'crons': crons,
+    'lastRunAt': ?lastRunAt?.toUtc().toIso8601String(),
+    'state': state,
+  };
+}
+
+/// A run that no runner has started yet.
+final class QueuedRun {
+  const QueuedRun({
+    required this.name,
+    required this.event,
+    required this.createdAt,
+    required this.url,
+  });
+
+  final String name;
+  final String event;
+  final DateTime createdAt;
+  final String url;
+}
+
+/// Whether a package's CI still runs: its scheduled workflows, the newest
+/// commit of the default branch and whether a push workflow ran for it, and
+/// its queued runs.
+final class CiActivity {
+  const CiActivity({
+    this.scheduled = const [],
+    this.pushWorkflows = const [],
+    this.headSha,
+    this.headAt,
+    this.headSkipsCi = false,
+    this.headRan = true,
+    this.queued = const [],
+  });
+
+  final List<ScheduledWorkflow> scheduled;
+
+  /// The active workflow files that every push to the default branch runs
+  /// (a `push` trigger for the branch, without `paths` filters).
+  final List<String> pushWorkflows;
+
+  /// The default branch's newest commit, and its committer date.
+  final String? headSha;
+  final DateTime? headAt;
+
+  /// Its message asks GitHub to start no run (`[skip ci]`, ...).
+  final bool headSkipsCi;
+
+  /// Whether a run of one of [pushWorkflows] exists for [headSha].
+  final bool headRan;
+
+  final List<QueuedRun> queued;
+}
+
+/// A scheduled workflow is silent when it has not started a run for one
+/// period of its cron and a day: 48 h for a daily schedule.
+const scheduleSlack = Duration(days: 1);
+
+/// A push should start its runs within seconds; GitHub sometimes takes
+/// minutes.
+const pushGrace = Duration(minutes: 30);
+
+/// A run that no runner has taken for this long is stuck: GitHub-hosted
+/// runners take a queued run within minutes, a busy macOS pool within an
+/// hour or two.
+const queueStuck = Duration(hours: 3);
+
+/// The longest gap between two times [cron] fires, roughly: a day, unless it
+/// fires on some days of the week (7 days), of the month (31) or months
+/// (366).
+Duration cronPeriod(String cron) {
+  final fields = cron.trim().split(RegExp(r'\s+'));
+  if (fields.length != 5) return const Duration(days: 1);
+  bool every(String field) => field == '*' || field == '?';
+  if (!every(fields[3])) return const Duration(days: 366);
+  if (!every(fields[2])) return const Duration(days: 31);
+  if (!every(fields[4])) return const Duration(days: 7);
+  return const Duration(days: 1);
+}
+
+/// A sign that a package's CI has stopped running, often because Actions is
+/// turned off in the repository (GitHub does that to forks, and on
+/// suspicion of abuse).
+final class CiWarning {
+  const CiWarning(this.kind, this.message, [this.url]);
+
+  /// schedule, push or queued.
+  final String kind;
+  final String message;
+  final String? url;
+
+  Map<String, Object?> toJson() => {
+    'kind': kind,
+    'message': message,
+    'url': ?url,
+  };
+
+  @override
+  String toString() => url == null ? message : '$message: $url';
+}
+
+/// What [status]'s [CiActivity] says is wrong at [now].
+List<CiWarning> ciWarnings(PackageStatus status, DateTime now) {
+  final activity = status.activity;
+  if (activity == null) return const [];
+  final warnings = <CiWarning>[];
+  for (final workflow in activity.scheduled) {
+    if (workflow.state == 'disabled_manually') continue;
+    final repoUrl = 'https://github.com/${status.package.repo}';
+    final workflowUrl = '$repoUrl/actions/workflows/${workflow.file}';
+    if (workflow.state == 'disabled_inactivity') {
+      warnings.add(
+        CiWarning(
+          'schedule',
+          '${workflow.name}: GitHub turned its schedule off after 60 days '
+              'without activity; enable the workflow',
+          workflowUrl,
+        ),
+      );
+      continue;
+    }
+    if (workflow.crons.isEmpty) continue;
+    final period = workflow.crons
+        .map(cronPeriod)
+        .reduce((a, b) => a < b ? a : b);
+    final last = workflow.lastRunAt ?? workflow.since;
+    if (last == null || now.difference(last) < period + scheduleSlack) {
+      continue;
+    }
+    warnings.add(
+      CiWarning(
+        'schedule',
+        workflow.lastRunAt == null
+            ? '${workflow.name}: no scheduled run since it was added '
+                  '${_age(last, now)} ago; is Actions off?'
+            : '${workflow.name}: no scheduled run in ${_age(last, now)}; '
+                  'is Actions off?',
+        workflowUrl,
+      ),
+    );
+  }
+  final (sha, at) = (activity.headSha, activity.headAt);
+  if (sha != null &&
+      at != null &&
+      activity.pushWorkflows.isNotEmpty &&
+      !activity.headRan &&
+      !activity.headSkipsCi &&
+      now.difference(at) >= pushGrace) {
+    warnings.add(
+      CiWarning(
+        'push',
+        '`${status.defaultBranch}` ${sha.substring(0, math.min(7, sha.length))}, '
+            'committed ${_age(at, now)} ago, has no run of '
+            '${activity.pushWorkflows.join(', ')}, which run on every push; '
+            'is Actions off?',
+        'https://github.com/${status.package.repo}/commit/$sha',
+      ),
+    );
+  }
+  for (final run in activity.queued) {
+    if (now.difference(run.createdAt) < queueStuck) continue;
+    warnings.add(
+      CiWarning(
+        'queued',
+        '${run.name} (${run.event}) queued for ${_age(run.createdAt, now)}',
+        run.url,
+      ),
+    );
+  }
+  return warnings;
+}
+
 /// What the dashboard found for one package.
 final class PackageStatus {
   const PackageStatus(
@@ -226,7 +431,11 @@ final class PackageStatus {
     this.usesKiln = false,
     this.usesCiTools = false,
     this.currentRepo,
+    this.activity,
   });
+
+  /// Whether its CI still runs; null when not read.
+  final CiActivity? activity;
 
   /// The repository's `owner/name` on GitHub now, which differs from
   /// [DashboardPackage.repo] after a rename; null when not read.
@@ -299,6 +508,8 @@ final class PackageStatus {
     'usesCiTools': usesCiTools,
     'error': ?error,
     'runs': [for (final run in runs.values) run.toJson()],
+    if (activity?.scheduled case final scheduled? when scheduled.isNotEmpty)
+      'scheduled': [for (final s in scheduled) s.toJson()],
   };
 }
 
@@ -403,7 +614,9 @@ String renderDashboard(
     ..writeln('# Telosnex CI dashboard')
     ..writeln()
     ..writeln('Updated ${updatedAt(now)}.')
-    ..writeln()
+    ..writeln();
+  _stoppedSection(out, packages, now);
+  out
     ..writeln(
       '✅ passed · ❌ failed · 🚫 cancelled · ⏭️ skipped · ⏳ running · '
       '⚠️ other · — none (no such job or workflow) · no run: a workflow '
@@ -508,6 +721,32 @@ String renderDashboard(
       '[Dashboard workflow](https://github.com/Telosnex/telosnex_ci_tools/actions/workflows/dashboard.yml).',
     );
   return out.toString();
+}
+
+/// The packages whose CI seems to have stopped, at the top of the dashboard.
+void _stoppedSection(
+  StringBuffer out,
+  List<PackageStatus> packages,
+  DateTime now,
+) {
+  final rows = [
+    for (final status in packages)
+      for (final warning in ciWarnings(status, now))
+        '> - **${status.package.name}** · '
+            '${warning.url == null ? warning.message : '[${warning.message}](${warning.url})'}',
+  ];
+  if (rows.isEmpty) return;
+  out
+    ..writeln('> [!WARNING]')
+    ..writeln(
+      '> **CI stopped?** A schedule that no longer runs, a push that started '
+      'no run, or a run that no runner takes: often Actions turned off in '
+      'the repository (Settings → Actions → General). Turn it on, cancel '
+      'the stuck runs, and run the workflows again.',
+    )
+    ..writeln('>');
+  rows.forEach(out.writeln);
+  out.writeln();
 }
 
 /// The Failing and Cancelled sections, at the bottom of the dashboard.

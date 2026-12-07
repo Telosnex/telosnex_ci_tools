@@ -253,40 +253,134 @@ Set<String> neededJobNames(String workflow) {
   };
 }
 
+/// A repository's default branch as one GraphQL request reads it: the
+/// newest commit, the workflow files, the root pubspec.
+typedef _Head = ({
+  String repo,
+  String branch,
+  String? sha,
+  DateTime? committedAt,
+  String message,
+  Map<String, String> workflows,
+  String? pubspec,
+});
+
+const _headQuery = r"""
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    defaultBranchRef {
+      name
+      target { ... on Commit { oid committedDate message } }
+    }
+    workflows: object(expression: "HEAD:.github/workflows") {
+      ... on Tree { entries { name object { ... on Blob { text } } } }
+    }
+    pubspec: object(expression: "HEAD:pubspec.yaml") { ... on Blob { text } }
+  }
+}
+""";
+
+/// The default branch of [repo]; null when it does not exist. A renamed
+/// repository: REST follows the redirect to its new name.
+Future<_Head?> _readHead(GitHubReader github, String repo) async {
+  Future<Map<String, Object?>?> query(String repo) async {
+    final [owner, name] = repo.split('/');
+    try {
+      final data = await github.graphql(_headQuery, {
+        'owner': owner,
+        'name': name,
+      });
+      return data['repository'] as Map<String, Object?>?;
+    } on _GitHubError catch (error) {
+      if (error.message.contains('NOT_FOUND')) return null;
+      rethrow;
+    }
+  }
+
+  var data = await query(repo);
+  if (data == null) {
+    final info = await github.get('repos/$repo');
+    final current = info?['full_name'] as String?;
+    if (current == null || current == repo) return null;
+    data = await query(current);
+    if (data == null) return null;
+  }
+  final ref = data['defaultBranchRef'] as Map<String, Object?>?;
+  if (ref == null) return null;
+  final commit = ref['target'] as Map<String, Object?>?;
+  final entries =
+      (data['workflows'] as Map<String, Object?>?)?['entries'] as List? ??
+      const [];
+  return (
+    repo: data['nameWithOwner'] as String,
+    branch: ref['name'] as String,
+    sha: commit?['oid'] as String?,
+    committedAt: switch (commit?['committedDate']) {
+      final String date => DateTime.parse(date),
+      _ => null,
+    },
+    message: commit?['message'] as String? ?? '',
+    workflows: {
+      for (final entry in entries.cast<Map<String, Object?>>())
+        if ((entry['name'] as String).endsWith('.yml') ||
+            (entry['name'] as String).endsWith('.yaml'))
+          if ((entry['object'] as Map<String, Object?>?)?['text']
+              case final String text)
+            entry['name'] as String: text,
+    },
+    pubspec: (data['pubspec'] as Map<String, Object?>?)?['text'] as String?,
+  );
+}
+
+/// The text of each of [paths] (`<rev>:<path>`) in [repo], in one GraphQL
+/// request; null for one that does not exist.
+Future<List<String?>> _readFiles(
+  GitHubReader github,
+  String repo,
+  List<String> paths,
+) async {
+  if (paths.isEmpty) return const [];
+  final [owner, name] = repo.split('/');
+  final data = await github.graphql(
+    'query(\$owner: String!, \$name: String!'
+    '${[for (var i = 0; i < paths.length; i++) ', \$e$i: String!'].join()}) '
+    '{ repository(owner: \$owner, name: \$name) { '
+    '${[for (var i = 0; i < paths.length; i++) 'f$i: object(expression: \$e$i) { ... on Blob { text } } '].join()}'
+    '} }',
+    {
+      'owner': owner,
+      'name': name,
+      for (var i = 0; i < paths.length; i++) 'e$i': paths[i],
+    },
+  );
+  final repository = data['repository'] as Map<String, Object?>? ?? const {};
+  return [
+    for (var i = 0; i < paths.length; i++)
+      (repository['f$i'] as Map<String, Object?>?)?['text'] as String?,
+  ];
+}
+
 /// Whether the default branch uses Kiln (the root pubspec, or the pubspec
 /// in the working-directory of a Kiln workflow call) and CI tools (a
 /// workflow).
-Future<({bool kiln, bool ciTools, Set<String> workflows})> _adoption(
+Future<({bool kiln, bool ciTools})> _adoption(
   GitHubReader github,
-  String repo,
-  String branch,
+  _Head head,
 ) async {
-  final list = await github.getJson(
-    'repos/$repo/contents/.github/workflows'
-    '?ref=${Uri.encodeQueryComponent(branch)}',
+  final texts = head.workflows.values;
+  final ciTools = texts.any(workflowUsesCiTools);
+  if (head.pubspec != null && pubspecUsesKiln(head.pubspec!)) {
+    return (kiln: true, ciTools: ciTools);
+  }
+  final dirs = {for (final text in texts) ...kilnWorkingDirectories(text)};
+  final pubspecs = await _readFiles(github, head.repo, [
+    for (final dir in dirs) 'HEAD:$dir/pubspec.yaml',
+  ]);
+  return (
+    kiln: pubspecs.any((p) => p != null && pubspecUsesKiln(p)),
+    ciTools: ciTools,
   );
-  var ciTools = false;
-  final workflows = <String>{};
-  final kilnDirs = <String>{''};
-  for (final entry in (list is List ? list : const []).cast<Map>()) {
-    final name = entry['name'] as String;
-    if (!name.endsWith('.yml') && !name.endsWith('.yaml')) continue;
-    workflows.add(name);
-    final text = await github.file(repo, '.github/workflows/$name', branch);
-    if (text == null) continue;
-    if (workflowUsesCiTools(text)) ciTools = true;
-    kilnDirs.addAll(kilnWorkingDirectories(text));
-  }
-  var kiln = false;
-  for (final dir in kilnDirs) {
-    final path = dir.isEmpty ? 'pubspec.yaml' : '$dir/pubspec.yaml';
-    final pubspec = await github.file(repo, path, branch);
-    if (pubspec != null && pubspecUsesKiln(pubspec)) {
-      kiln = true;
-      break;
-    }
-  }
-  return (kiln: kiln, ciTools: ciTools, workflows: workflows);
 }
 
 /// The `owner/name` of a GitHub repository URL, or null.
@@ -526,24 +620,268 @@ Future<PubPackage> fetchPubDrift(
   }
 }
 
-/// Reads one package: the newest finished run of each workflow and its jobs.
+/// The `on:` of a workflow, as a map of event to its filters (null when it
+/// has none). package:yaml reads `on` as a string; a YAML 1.1 reader would
+/// make it `true`.
+Map<String, Object?> _triggers(String workflow) {
+  final Object? root;
+  try {
+    root = loadYaml(workflow);
+  } on YamlException {
+    return const {};
+  }
+  if (root is! YamlMap) return const {};
+  return switch (root['on'] ?? root[true]) {
+    final String event => {event: null},
+    final YamlList events => {for (final e in events) '$e': null},
+    final YamlMap events => {
+      for (final MapEntry(:key, :value) in events.entries) '$key': value,
+    },
+    _ => const {},
+  };
+}
+
+/// The crons of [workflow]'s `on.schedule`.
+List<String> workflowCrons(String workflow) => [
+  if (_triggers(workflow)['schedule'] case final YamlList schedule)
+    for (final entry in schedule)
+      if (entry is YamlMap && entry['cron'] is String) entry['cron'] as String,
+];
+
+/// Whether GitHub's branch filter [pattern] matches [branch]: `*` is any
+/// characters but `/`, `**` any characters, `?` the previous character or
+/// none, `+` one or more of it.
+bool branchMatches(String pattern, String branch) {
+  final regex = StringBuffer('^');
+  for (var i = 0; i < pattern.length; i++) {
+    final c = pattern[i];
+    if (c == '*' && i + 1 < pattern.length && pattern[i + 1] == '*') {
+      regex.write('.*');
+      i++;
+    } else if (c == '*') {
+      regex.write('[^/]*');
+    } else if (c == '?' || c == '+') {
+      regex.write(c);
+    } else {
+      regex.write(RegExp.escape(c));
+    }
+  }
+  regex.write(r'$');
+  return RegExp(regex.toString()).hasMatch(branch);
+}
+
+/// Whether every push to [branch] runs [workflow]: a `push` trigger whose
+/// branch filters take [branch], without `paths` filters (a push that
+/// changes other files rightly starts no run) and not for tags only.
+bool runsOnEveryPush(String workflow, String branch) {
+  final triggers = _triggers(workflow);
+  if (!triggers.containsKey('push')) return false;
+  final push = triggers['push'];
+  if (push == null) return true;
+  if (push is! YamlMap) return false;
+  if (push.containsKey('paths') || push.containsKey('paths-ignore')) {
+    return false;
+  }
+  List<String> list(String key) => switch (push[key]) {
+    final YamlList l => [for (final e in l) '$e'],
+    final String one => [one],
+    _ => const [],
+  };
+  if (push.containsKey('branches')) {
+    // In order: a later pattern overrides an earlier one; `!` excludes.
+    var included = false;
+    for (final pattern in list('branches')) {
+      final negated = pattern.startsWith('!');
+      if (branchMatches(negated ? pattern.substring(1) : pattern, branch)) {
+        included = !negated;
+      }
+    }
+    return included;
+  }
+  if (push.containsKey('branches-ignore')) {
+    return !list('branches-ignore').any((p) => branchMatches(p, branch));
+  }
+  // Only tags: no branch push.
+  return !push.containsKey('tags') && !push.containsKey('tags-ignore');
+}
+
+/// Whether a commit [message] tells GitHub to start no push or pull
+/// request run.
+bool skipsCi(String message) => RegExp(
+  r'\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|'
+  r'^skip-checks:\s*true\s*$',
+  caseSensitive: false,
+  multiLine: true,
+).hasMatch(message);
+
+/// A repository's newest runs of every workflow, newest first: one request
+/// for the newest run of each workflow and for [CiActivity].
+final class _RecentRuns {
+  _RecentRuns(this.runs, {required this.complete});
+
+  static const pageSize = 100;
+
+  final List<Map<String, Object?>> runs;
+
+  /// Whether [runs] are all of the repository's runs.
+  final bool complete;
+
+  /// When the oldest run of [runs] was created: every newer run is there.
+  DateTime? get oldest =>
+      runs.isEmpty ? null : DateTime.parse(runs.last['created_at'] as String);
+
+  /// Whether [runs] has every run created after [at].
+  bool covers(DateTime at) =>
+      complete || (oldest != null && !oldest!.isAfter(at));
+
+  static Future<_RecentRuns> read(GitHubReader github, String repo) async {
+    final runs = _runsOf(
+      await github.get(
+        'repos/$repo/actions/runs?per_page=$pageSize'
+        '&exclude_pull_requests=true',
+      ),
+    );
+    return _RecentRuns(runs, complete: runs.length < pageSize);
+  }
+}
+
+List<Map<String, Object?>> _runsOf(Map<String, Object?>? page) =>
+    (page?['workflow_runs'] as List? ?? const []).cast<Map<String, Object?>>();
+
+String _fileOf(Map<String, Object?> run) =>
+    (run['path'] as String? ?? '').split('/').last;
+
+/// Whether the CI of [head]'s repository still runs (see [ciWarnings]).
+/// One request (the workflows' states), and more only when [recent] does
+/// not reach back far enough.
+Future<CiActivity> _activity(
+  GitHubReader github,
+  _Head head,
+  _RecentRuns recent,
+) async {
+  final repo = head.repo;
+  final now = DateTime.now();
+  // GitHub's view of each workflow: its state and when it was added.
+  final list = await github.get('repos/$repo/actions/workflows?per_page=100');
+  final known = {
+    for (final w
+        in (list?['workflows'] as List? ?? const [])
+            .cast<Map<String, Object?>>())
+      (w['path'] as String? ?? '').split('/').last: w,
+  };
+  String state(String file) => known[file]?['state'] as String? ?? 'active';
+
+  final scheduled = <ScheduledWorkflow>[];
+  for (final MapEntry(key: file, value: text) in head.workflows.entries) {
+    final crons = workflowCrons(text);
+    if (crons.isEmpty) continue;
+    var last = recent.runs
+        .where((run) => _fileOf(run) == file && run['event'] == 'schedule')
+        .firstOrNull;
+    // Not among the newest runs: ask, for its time.
+    if (last == null && state(file) == 'active' && !recent.complete) {
+      last = _runsOf(
+        await github.get(
+          'repos/$repo/actions/workflows/$file/runs'
+          '?event=schedule&per_page=1&exclude_pull_requests=true',
+        ),
+      ).firstOrNull;
+    }
+    final created = known[file]?['created_at'] as String?;
+    scheduled.add(
+      ScheduledWorkflow(
+        file: file,
+        name: known[file]?['name'] as String? ?? file,
+        crons: crons,
+        lastRunAt: last == null
+            ? null
+            : DateTime.parse(last['created_at'] as String),
+        lastRunUrl: last?['html_url'] as String?,
+        since: created == null ? null : DateTime.parse(created),
+        state: state(file),
+      ),
+    );
+  }
+  scheduled.sort((a, b) => a.file.compareTo(b.file));
+
+  final pushWorkflows = [
+    for (final MapEntry(key: file, value: text) in head.workflows.entries)
+      if (state(file) == 'active' && runsOnEveryPush(text, head.branch)) file,
+  ]..sort();
+
+  // A run of a push workflow for the head commit, of any event: a manual
+  // or scheduled run also shows that Actions runs.
+  final (sha, at) = (head.sha, head.committedAt);
+  final headSkipsCi = skipsCi(head.message);
+  bool ranFor(Map<String, Object?> run) =>
+      run['head_sha'] == sha && pushWorkflows.contains(_fileOf(run));
+  var headRan = recent.runs.any(ranFor);
+  if (!headRan &&
+      sha != null &&
+      at != null &&
+      pushWorkflows.isNotEmpty &&
+      !headSkipsCi &&
+      now.difference(at) >= pushGrace &&
+      !recent.covers(at)) {
+    headRan = _runsOf(
+      await github.get(
+        'repos/$repo/actions/runs?head_sha=$sha&per_page=100'
+        '&exclude_pull_requests=true',
+      ),
+    ).any(ranFor);
+  }
+
+  // Queued runs older than the page: one more request.
+  final queuedRuns = recent.complete
+      ? recent.runs.where((run) => run['status'] == 'queued').toList()
+      : _runsOf(
+          await github.get(
+            'repos/$repo/actions/runs?status=queued&per_page=30'
+            '&exclude_pull_requests=true',
+          ),
+        );
+  final queued = [
+    for (final run in queuedRuns)
+      QueuedRun(
+        name: run['name'] as String? ?? '',
+        event: run['event'] as String? ?? '',
+        createdAt: DateTime.parse(run['created_at'] as String),
+        url: run['html_url'] as String,
+      ),
+  ];
+
+  return CiActivity(
+    scheduled: scheduled,
+    pushWorkflows: pushWorkflows,
+    headSha: sha,
+    headAt: at,
+    headSkipsCi: headSkipsCi,
+    headRan: headRan,
+    queued: queued,
+  );
+}
+
+/// Reads one package: the newest finished run of each workflow and its
+/// jobs, and whether its CI still runs. About 4 REST requests and 1
+/// GraphQL request, and one REST request per run shown.
 Future<PackageStatus> fetchPackage(
   GitHubReader github,
   DashboardPackage listed,
 ) async {
   var package = listed;
-  final repo = package.repo;
   try {
-    final info = await github.get('repos/$repo');
-    if (info == null) {
+    final head = await _readHead(github, package.repo);
+    if (head == null) {
       return PackageStatus(package, '', const {}, error: 'not found');
     }
-    final branch = info['default_branch'] as String;
-    final adoption = await _adoption(github, repo, branch);
+    final repo = head.repo;
+    final branch = head.branch;
+    final adoption = await _adoption(github, head);
     // A check added to every package shows only where the package has it.
-    if (!adoption.workflows.contains(upstreamWatchWorkflow)) {
+    if (!head.workflows.containsKey(upstreamWatchWorkflow)) {
       package = package.withoutCheck(upstreamWatchWorkflow);
     }
+    final recent = await _RecentRuns.read(github, repo);
     final runs = <String, DashboardRun>{};
     for (final file in {
       ...package.tests,
@@ -555,37 +893,44 @@ Future<PackageStatus> fetchPackage(
         repo,
         file,
         package.releases.contains(file) ? null : branch,
+        recent,
       );
       if (run == null) continue;
       if (file == upstreamWatchWorkflow && run.conclusion == 'failure') {
         runs[file] = run.withNotes(await _upstreamNotes(github, repo, run));
         continue;
       }
-      // Setup jobs from the workflow at the run's commit, when it is a test
-      // workflow.
-      if (!package.tests.contains(file)) {
-        runs[file] = run;
-        continue;
-      }
-      final text = await github.file(
-        repo,
-        '.github/workflows/$file',
-        run.sha.isEmpty ? branch : run.sha,
+      runs[file] = run;
+    }
+    // Setup jobs from the test workflows at their runs' commits: the
+    // default branch's text when the run is of its newest commit, else one
+    // GraphQL request for all of them.
+    final tests = [for (final file in package.tests) ?runs[file]];
+    final older = [
+      for (final run in tests)
+        if (run.sha.isNotEmpty && run.sha != head.sha) run,
+    ];
+    final olderTexts = await _readFiles(github, repo, [
+      for (final run in older)
+        '${run.sha}:.github/workflows/${run.workflowFile}',
+    ]);
+    for (final run in tests) {
+      final i = older.indexOf(run);
+      final text = i >= 0 ? olderTexts[i] : head.workflows[run.workflowFile];
+      if (text == null) continue;
+      runs[run.workflowFile] = DashboardRun(
+        workflowFile: run.workflowFile,
+        workflowName: run.workflowName,
+        branch: run.branch,
+        sha: run.sha,
+        event: run.event,
+        conclusion: run.conclusion,
+        url: run.url,
+        finishedAt: run.finishedAt,
+        jobs: run.jobs,
+        setupJobs: neededJobNames(text),
+        notes: run.notes,
       );
-      runs[file] = text == null
-          ? run
-          : DashboardRun(
-              workflowFile: run.workflowFile,
-              workflowName: run.workflowName,
-              branch: run.branch,
-              sha: run.sha,
-              event: run.event,
-              conclusion: run.conclusion,
-              url: run.url,
-              finishedAt: run.finishedAt,
-              jobs: run.jobs,
-              setupJobs: neededJobNames(text),
-            );
     }
     return PackageStatus(
       package,
@@ -593,17 +938,45 @@ Future<PackageStatus> fetchPackage(
       runs,
       usesKiln: adoption.kiln,
       usesCiTools: adoption.ciTools,
-      currentRepo: info['full_name'] as String?,
+      currentRepo: repo,
+      activity: await _activity(github, head, recent),
     );
   } on Exception catch (error) {
     return PackageStatus(package, '', const {}, error: '$error');
   }
 }
 
+/// The newest finished run of [file] (on [branch], or any) in [runs], a
+/// repository's newest runs, newest first ([complete]: all of them),
+/// skipping cancelled runs when a newer finished one is among its last 20.
+/// Not [settled] when its older runs could change the answer.
+({Map<String, Object?>? run, bool settled}) newestFinishedRun(
+  List<Map<String, Object?>> runs,
+  String file,
+  String? branch, {
+  required bool complete,
+}) {
+  final mine = runs
+      .where(
+        (run) =>
+            _fileOf(run) == file &&
+            (branch == null || run['head_branch'] == branch),
+      )
+      .take(20)
+      .toList();
+  final finished = mine.where((run) => run['status'] == 'completed').toList();
+  final run = finished
+      .where((run) => run['conclusion'] != 'cancelled')
+      .firstOrNull;
+  if (run != null) return (run: run, settled: true);
+  return (run: finished.firstOrNull, settled: complete || mine.length == 20);
+}
+
 /// The newest finished run of [file], skipping cancelled runs (a newer push
 /// cancels a run of the same concurrency group) when a newer finished one
 /// is in the last 20.
 ///
+/// From [recent] when it settles the answer; else its own request.
 /// Filters on `status` here, not with the API's `status=completed`, which
 /// can leave out finished runs: on 2026-11-04 it omitted a
 /// workflow_dispatch run of fonnx's upstream watch hours after it finished,
@@ -613,24 +986,30 @@ Future<DashboardRun?> _newestRun(
   String repo,
   String file,
   String? branch,
+  _RecentRuns recent,
 ) async {
-  final query = [
-    'per_page=20',
-    'exclude_pull_requests=true',
-    if (branch != null) 'branch=${Uri.encodeQueryComponent(branch)}',
-  ].join('&');
-  final page = await github.get(
-    'repos/$repo/actions/workflows/$file/runs?$query',
+  var (:run, :settled) = newestFinishedRun(
+    recent.runs,
+    file,
+    branch,
+    complete: recent.complete,
   );
-  final list = (page?['workflow_runs'] as List? ?? const [])
-      .cast<Map<String, Object?>>()
-      .where((run) => run['status'] == 'completed')
-      .toList();
-  if (list.isEmpty) return null;
-  final run = list.firstWhere(
-    (run) => run['conclusion'] != 'cancelled',
-    orElse: () => list.first,
-  );
+  if (!settled) {
+    final query = [
+      'per_page=20',
+      'exclude_pull_requests=true',
+      if (branch != null) 'branch=${Uri.encodeQueryComponent(branch)}',
+    ].join('&');
+    run = newestFinishedRun(
+      _runsOf(
+        await github.get('repos/$repo/actions/workflows/$file/runs?$query'),
+      ),
+      file,
+      branch,
+      complete: true,
+    ).run;
+  }
+  if (run == null) return null;
   final jobs = <DashboardJob>[];
   for (var number = 1; ; number++) {
     final page = await github.get(

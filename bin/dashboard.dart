@@ -15,7 +15,10 @@ import 'package:telosnex_ci_tools/src/dashboard_fetch.dart';
 /// writes README.md and dashboard.json to that directory instead. With
 /// --packages-md, writes the packages table, unless a package could not be
 /// read (then the file stays). A package that could not be read is a
-/// warning on the dashboard, not a failure. The pub.dev section: the
+/// warning on the dashboard, not a failure. So is CI that has stopped
+/// running (ciWarnings: a silent schedule, a push without a run, a run
+/// stuck in the queue): a box at the top of the dashboard, `warnings` in
+/// dashboard.json, and a warning line each. The pub.dev section: the
 /// packages of --publisher (telosnex.com) whose pubspec's repository is the
 /// package's, and how the default branch differs from each newest version;
 /// when pub.dev cannot be read, a warning. The token: GITHUB_TOKEN or
@@ -98,7 +101,12 @@ Future<void> main(List<String> arguments) async {
       '${const JsonEncoder.withIndent('  ').convert({
         'version': 1,
         'updatedAt': now.toUtc().toIso8601String(),
-        'packages': [for (final status in shown) status.toJson()],
+        'packages': [
+          for (final status in shown) {
+              ...status.toJson(),
+              'warnings': [for (final w in ciWarnings(status, now)) w.toJson()],
+            },
+        ],
         'published': [...?published?.map((p) => p.toJson())],
       })}\n',
     );
@@ -107,6 +115,11 @@ Future<void> main(List<String> arguments) async {
   final unreadable = statuses.where((status) => status.error != null).toList();
   for (final status in unreadable) {
     stderr.writeln('$prefix${status.package.repo}: ${status.error}');
+  }
+  for (final status in shown) {
+    for (final warning in ciWarnings(status, now)) {
+      stderr.writeln('$prefix${status.package.repo}: $warning');
+    }
   }
   final packagesMd = args.option('packages-md');
   if (packagesMd != null) {

@@ -1,0 +1,497 @@
+import 'package:telosnex_ci_tools/src/dashboard.dart';
+import 'package:telosnex_ci_tools/src/dashboard_fetch.dart';
+import 'package:test/test.dart';
+
+DateTime _t(String iso) => DateTime.parse(iso);
+
+ScheduledWorkflow _scheduled(
+  String file,
+  String? lastRunAt, {
+  String cron = '23 6 * * *',
+  String state = 'active',
+  String? since,
+}) => ScheduledWorkflow(
+  file: file,
+  name: file == 'upstream_watch.yml' ? 'Upstream watch' : 'Integration',
+  crons: [cron],
+  lastRunAt: lastRunAt == null ? null : _t(lastRunAt),
+  since: since == null ? null : _t(since),
+  state: state,
+);
+
+QueuedRun _queued(String name, String createdAt, [String event = 'push']) =>
+    QueuedRun(
+      name: name,
+      event: event,
+      createdAt: _t(createdAt),
+      url: 'https://x/$name/$createdAt',
+    );
+
+PackageStatus _status(String name, CiActivity activity) => PackageStatus(
+  DashboardPackage(
+    repo: 'Telosnex/$name',
+    checks: const [],
+    releases: const [],
+  ),
+  name == 'packages' ? 'main' : 'master',
+  const {},
+  usesCiTools: true,
+  activity: activity,
+);
+
+/// The kinds of [status]'s warnings at [now].
+List<String> _kinds(PackageStatus status, DateTime now) => [
+  for (final w in ciWarnings(status, now)) w.kind,
+];
+
+const _push = ['integration.yml', 'unit.yml'];
+
+void main() {
+  // The five forks whose Actions was off, as GitHub showed them on
+  // 2026-12-06 (and packages on 2026-12-07, after the v0.5.28 pin push).
+  group('the forks with Actions off, 2026-12-06', () {
+    final now = _t('2026-12-06T18:00:00Z');
+
+    test('flutter_tts: silent schedules, the 12-04 push, queued CodeQL', () {
+      final status = _status(
+        'flutter_tts',
+        CiActivity(
+          scheduled: [
+            _scheduled('integration.yml', '2026-11-22T12:53:46Z'),
+            _scheduled('upstream_watch.yml', '2026-11-22T15:28:47Z'),
+          ],
+          pushWorkflows: _push,
+          headSha: '869bf2a0000000000000000000000000000000000',
+          headAt: _t('2026-12-04T19:20:55Z'),
+          headRan: false,
+          queued: [
+            _queued('CodeQL', '2026-12-04T19:20:58Z', 'dynamic'),
+            _queued('CodeQL', '2026-11-30T17:34:51Z', 'dynamic'),
+          ],
+        ),
+      );
+      expect(_kinds(status, now), [
+        'schedule',
+        'schedule',
+        'push',
+        'queued',
+        'queued',
+      ]);
+      final messages = ciWarnings(status, now).map((w) => w.message).toList();
+      expect(
+        messages[0],
+        'Integration: no scheduled run in 14d; '
+        'is Actions off?',
+      );
+      expect(
+        messages[2],
+        '`master` 869bf2a, committed 46h ago, has no run of integration.yml, '
+        'unit.yml, which run on every push; is Actions off?',
+      );
+      expect(messages[3], 'CodeQL (dynamic) queued for 46h');
+      expect(messages[4], 'CodeQL (dynamic) queued for 6d');
+    });
+
+    test('flutter_local_notifications: silent since 11-27', () {
+      final status = _status(
+        'flutter_local_notifications',
+        CiActivity(
+          scheduled: [
+            _scheduled('integration.yml', '2026-11-27T13:56:09Z'),
+            _scheduled('upstream_watch.yml', '2026-11-27T17:33:17Z'),
+          ],
+          pushWorkflows: _push,
+          headSha: 'bd01431',
+          headAt: _t('2026-12-04T19:20:55Z'),
+          headRan: false,
+        ),
+      );
+      expect(_kinds(status, now), ['schedule', 'schedule', 'push']);
+    });
+
+    test('pdfrx: silent since 11-24', () {
+      final status = _status(
+        'pdfrx',
+        CiActivity(
+          scheduled: [
+            _scheduled('integration.yml', '2026-11-24T17:55:35Z'),
+            _scheduled('upstream_watch.yml', '2026-11-24T18:57:27Z'),
+          ],
+          pushWorkflows: _push,
+          headSha: '4d407b8',
+          headAt: _t('2026-12-04T19:21:03Z'),
+          headRan: false,
+        ),
+      );
+      expect(_kinds(status, now), ['schedule', 'schedule', 'push']);
+    });
+
+    test('riverpod: Integration queued since 11-25', () {
+      final status = _status(
+        'riverpod',
+        CiActivity(
+          scheduled: [
+            // The queued run is the newest scheduled one.
+            _scheduled('integration.yml', '2026-11-25T17:33:07Z'),
+            _scheduled('upstream_watch.yml', '2026-11-25T18:00:24Z'),
+          ],
+          pushWorkflows: _push,
+          headSha: '31df7b1',
+          headAt: _t('2026-12-04T19:21:07Z'),
+          headRan: false,
+          queued: [_queued('Integration', '2026-11-25T17:33:07Z', 'schedule')],
+        ),
+      );
+      expect(_kinds(status, now), ['schedule', 'schedule', 'push', 'queued']);
+      expect(
+        ciWarnings(status, now).last.message,
+        'Integration (schedule) queued for 11d',
+      );
+    });
+
+    test(
+      'packages: scheduled runs on 12-06, but the 12-07 push ran nothing',
+      () {
+        CiActivity at({
+          required String head,
+          required String headAt,
+          required bool headRan,
+        }) => CiActivity(
+          scheduled: [
+            _scheduled('integration.yml', '2026-12-06T14:40:40Z'),
+            _scheduled('upstream_watch.yml', '2026-12-06T16:27:27Z'),
+          ],
+          pushWorkflows: _push,
+          headSha: head,
+          headAt: _t(headAt),
+          headRan: headRan,
+        );
+        // 12-06: the 12-04 push had its runs; nothing to see yet.
+        expect(
+          _kinds(
+            _status(
+              'packages',
+              at(
+                head: '40730fb',
+                headAt: '2026-12-04T19:21:08Z',
+                headRan: true,
+              ),
+            ),
+            now,
+          ),
+          isEmpty,
+        );
+        final pushed = _status(
+          'packages',
+          at(head: 'b1d24f8', headAt: '2026-12-07T03:34:06Z', headRan: false),
+        );
+        // Within 30 min of the push GitHub may still start its runs.
+        expect(_kinds(pushed, _t('2026-12-07T03:50:00Z')), isEmpty);
+        expect(_kinds(pushed, _t('2026-12-07T04:10:00Z')), ['push']);
+      },
+    );
+
+    test('the dashboard shows them in a box at the top', () {
+      final markdown = renderDashboard([
+        _status(
+          'pdfrx',
+          CiActivity(
+            scheduled: [
+              _scheduled('upstream_watch.yml', '2026-11-24T18:57:27Z'),
+            ],
+          ),
+        ),
+        _status('fonnx', const CiActivity()),
+      ], now);
+      final box = markdown.substring(0, markdown.indexOf('| Package |'));
+      expect(box, contains('> [!WARNING]\n> **CI stopped?**'));
+      expect(
+        box,
+        contains(
+          '> - **pdfrx** · [Upstream watch: no scheduled run in 11d; is '
+          'Actions off?](https://github.com/Telosnex/pdfrx/actions/workflows/'
+          'upstream_watch.yml)\n',
+        ),
+      );
+      expect(box, isNot(contains('fonnx')));
+    });
+  });
+
+  group('ciWarnings: no warning for a healthy repository', () {
+    final now = _t('2026-12-06T18:00:00Z');
+
+    test('a quiet repository: an old push with its runs, a daily schedule', () {
+      final status = _status(
+        'quiet',
+        CiActivity(
+          scheduled: [_scheduled('upstream_watch.yml', '2026-12-06T06:23:00Z')],
+          pushWorkflows: _push,
+          headSha: 'aaaaaaa',
+          headAt: _t('2026-11-01T00:00:00Z'),
+        ),
+      );
+      expect(ciWarnings(status, now), isEmpty);
+    });
+
+    test('a daily schedule warns after 48 h', () {
+      CiActivity last(String at) =>
+          CiActivity(scheduled: [_scheduled('upstream_watch.yml', at)]);
+      expect(_kinds(_status('a', last('2026-12-04T18:30:00Z')), now), isEmpty);
+      expect(_kinds(_status('a', last('2026-12-04T17:59:00Z')), now), [
+        'schedule',
+      ]);
+    });
+
+    test('a weekly schedule warns after 8 days', () {
+      CiActivity last(String at) => CiActivity(
+        scheduled: [_scheduled('weekly.yml', at, cron: '0 3 * * 1')],
+      );
+      expect(_kinds(_status('a', last('2026-11-30T03:00:00Z')), now), isEmpty);
+      expect(_kinds(_status('a', last('2026-11-28T03:00:00Z')), now), [
+        'schedule',
+      ]);
+    });
+
+    test('a new schedule: the clock starts when GitHub saw the workflow', () {
+      CiActivity since(String at) => CiActivity(
+        scheduled: [_scheduled('upstream_watch.yml', null, since: at)],
+      );
+      expect(_kinds(_status('a', since('2026-12-06T10:00:00Z')), now), isEmpty);
+      expect(_kinds(_status('a', since('2026-12-01T10:00:00Z')), now), [
+        'schedule',
+      ]);
+    });
+
+    test('GitHub turned the schedule off: a warning; turned off by hand: '
+        'none', () {
+      expect(
+        _kinds(
+          _status(
+            'a',
+            CiActivity(
+              scheduled: [
+                _scheduled(
+                  'upstream_watch.yml',
+                  null,
+                  state: 'disabled_inactivity',
+                ),
+              ],
+            ),
+          ),
+          now,
+        ),
+        ['schedule'],
+      );
+      expect(
+        _kinds(
+          _status(
+            'a',
+            CiActivity(
+              scheduled: [
+                _scheduled(
+                  'upstream_watch.yml',
+                  '2026-10-01T00:00:00Z',
+                  state: 'disabled_manually',
+                ),
+              ],
+            ),
+          ),
+          now,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a push without a run: none with [skip ci] or no push workflow', () {
+      CiActivity head({bool skip = false, List<String> push = _push}) =>
+          CiActivity(
+            pushWorkflows: push,
+            headSha: 'bbbbbbb',
+            headAt: _t('2026-12-06T12:00:00Z'),
+            headRan: false,
+            headSkipsCi: skip,
+          );
+      expect(_kinds(_status('a', head()), now), ['push']);
+      expect(_kinds(_status('a', head(skip: true)), now), isEmpty);
+      expect(_kinds(_status('a', head(push: const [])), now), isEmpty);
+    });
+
+    test('a run queued for less than 3 h', () {
+      final status = _status(
+        'a',
+        CiActivity(queued: [_queued('Integration', '2026-12-06T15:30:00Z')]),
+      );
+      expect(ciWarnings(status, now), isEmpty);
+      expect(_kinds(status, _t('2026-12-06T18:30:00Z')), ['queued']);
+    });
+
+    test('no activity read: no warning, no box', () {
+      final status = PackageStatus(
+        const DashboardPackage(repo: 'Telosnex/a'),
+        'main',
+        const {},
+      );
+      expect(ciWarnings(status, now), isEmpty);
+      expect(renderDashboard([status], now), isNot(contains('[!WARNING]')));
+    });
+  });
+
+  group('workflow triggers', () {
+    // The forks' integration.yml.
+    const integration = '''
+name: Integration
+on:
+  push:
+    branches: [master, 'ci/**']
+  schedule:
+    - cron: '53 4 * * *'
+  workflow_dispatch:
+jobs: {}
+''';
+
+    test('workflowCrons', () {
+      expect(workflowCrons(integration), ['53 4 * * *']);
+      expect(workflowCrons('on: push\njobs: {}\n'), isEmpty);
+      expect(
+        workflowCrons(
+          "on:\n  schedule:\n    - cron: '0 1 * * *'\n    - cron: '0 2 * * 1'\n",
+        ),
+        ['0 1 * * *', '0 2 * * 1'],
+      );
+    });
+
+    test('runsOnEveryPush', () {
+      expect(runsOnEveryPush(integration, 'master'), isTrue);
+      expect(runsOnEveryPush(integration, 'main'), isFalse);
+      expect(runsOnEveryPush(integration, 'ci/x/y'), isTrue);
+      expect(runsOnEveryPush('on: push\n', 'main'), isTrue);
+      expect(runsOnEveryPush('on: [push, pull_request]\n', 'main'), isTrue);
+      expect(runsOnEveryPush('on: [pull_request]\n', 'main'), isFalse);
+      expect(runsOnEveryPush('on:\n  push:\n', 'main'), isTrue);
+      // Upstream watch: only when upstream.yaml changes.
+      expect(
+        runsOnEveryPush(
+          'on:\n  push:\n    branches: [main]\n'
+              '    paths: [.github/upstream.yaml]\n',
+          'main',
+        ),
+        isFalse,
+      );
+      expect(
+        runsOnEveryPush("on:\n  push:\n    tags: ['pub-*']\n", 'main'),
+        isFalse,
+      );
+      expect(
+        runsOnEveryPush('on:\n  push:\n    branches-ignore: [main]\n', 'main'),
+        isFalse,
+      );
+      expect(
+        runsOnEveryPush(
+          "on:\n  push:\n    branches: ['**', '!main']\n",
+          'main',
+        ),
+        isFalse,
+      );
+      expect(
+        runsOnEveryPush(
+          "on:\n  push:\n    branches: ['release/*']\n",
+          'release/a/b',
+        ),
+        isFalse,
+      );
+    });
+
+    test('cronPeriod', () {
+      expect(cronPeriod('23 7 * * *'), const Duration(days: 1));
+      expect(cronPeriod('17,47 * * * *'), const Duration(days: 1));
+      expect(cronPeriod('0 3 * * 1'), const Duration(days: 7));
+      expect(cronPeriod('0 3 1 * *'), const Duration(days: 31));
+      expect(cronPeriod('0 3 1 1 *'), const Duration(days: 366));
+    });
+
+    test('skipsCi', () {
+      expect(skipsCi('ci: pin v0.5.28'), isFalse);
+      expect(skipsCi('docs [skip ci]'), isTrue);
+      expect(skipsCi('x [CI SKIP]'), isTrue);
+      expect(skipsCi('x\n\nskip-checks: true'), isTrue);
+    });
+  });
+
+  group('newestFinishedRun: from the repository\'s newest runs', () {
+    Map<String, Object?> run(
+      String file, {
+      String status = 'completed',
+      String? conclusion = 'success',
+      String branch = 'main',
+      int id = 0,
+    }) => {
+      'id': id,
+      'path': '.github/workflows/$file',
+      'status': status,
+      'conclusion': conclusion,
+      'head_branch': branch,
+    };
+
+    test('the newest finished, not cancelled run on the branch', () {
+      final runs = [
+        run('unit.yml', status: 'in_progress', conclusion: null, id: 1),
+        run('unit.yml', branch: 'ci/x', id: 2),
+        run('integration.yml', id: 3),
+        run('unit.yml', conclusion: 'cancelled', id: 4),
+        run('unit.yml', conclusion: 'failure', id: 5),
+      ];
+      final found = newestFinishedRun(
+        runs,
+        'unit.yml',
+        'main',
+        complete: false,
+      );
+      expect(found.run?['id'], 5);
+      expect(found.settled, isTrue);
+      expect(
+        newestFinishedRun(runs, 'unit.yml', null, complete: false).run?['id'],
+        2,
+      );
+    });
+
+    test('only cancelled or none in an incomplete page: not settled', () {
+      final runs = [run('unit.yml', conclusion: 'cancelled', id: 1)];
+      final partial = newestFinishedRun(
+        runs,
+        'unit.yml',
+        'main',
+        complete: false,
+      );
+      expect(partial.settled, isFalse);
+      final all = newestFinishedRun(runs, 'unit.yml', 'main', complete: true);
+      expect((all.run?['id'], all.settled), (1, true));
+      expect(
+        newestFinishedRun(
+          runs,
+          'kiln_check.yml',
+          'main',
+          complete: false,
+        ).settled,
+        isFalse,
+      );
+      expect(
+        newestFinishedRun(runs, 'kiln_check.yml', 'main', complete: true),
+        (run: null, settled: true),
+      );
+    });
+
+    test('20 runs of the workflow, all cancelled: settled, the newest', () {
+      final runs = [
+        for (var i = 0; i < 25; i++)
+          run('unit.yml', conclusion: 'cancelled', id: i),
+      ];
+      final found = newestFinishedRun(
+        runs,
+        'unit.yml',
+        'main',
+        complete: false,
+      );
+      expect((found.run?['id'], found.settled), (0, true));
+    });
+  });
+}
