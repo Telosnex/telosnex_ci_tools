@@ -52,7 +52,7 @@ void main() {
   group('the forks with Actions off, 2026-12-06', () {
     final now = _t('2026-12-06T18:00:00Z');
 
-    test('flutter_tts: silent schedules, the 12-04 push, queued CodeQL', () {
+    test('flutter_tts: silent schedules, the 12-04 push; CodeQL skipped', () {
       final status = _status(
         'flutter_tts',
         CiActivity(
@@ -70,13 +70,9 @@ void main() {
           ],
         ),
       );
-      expect(_kinds(status, now), [
-        'schedule',
-        'schedule',
-        'push',
-        'queued',
-        'queued',
-      ]);
+      // GitHub's own CodeQL runs (event dynamic) can't be cancelled or
+      // deleted, so they don't warn.
+      expect(_kinds(status, now), ['schedule', 'schedule', 'push']);
       final messages = ciWarnings(status, now).map((w) => w.message).toList();
       expect(
         messages[0],
@@ -88,8 +84,6 @@ void main() {
         '`master` 869bf2a, committed 46h ago, has no run of integration.yml, '
         'unit.yml, which run on every push; is Actions off?',
       );
-      expect(messages[3], 'CodeQL (dynamic) queued for 46h');
-      expect(messages[4], 'CodeQL (dynamic) queued for 6d');
     });
 
     test('flutter_local_notifications: silent since 11-27', () {
@@ -124,6 +118,26 @@ void main() {
         ),
       );
       expect(_kinds(status, now), ['schedule', 'schedule', 'push']);
+    });
+
+    test('a stuck GitHub-managed run does not warn', () {
+      final status = _status(
+        'flutter_tts',
+        CiActivity(
+          scheduled: [_scheduled('integration.yml', '2026-12-06T06:30:00Z')],
+          pushWorkflows: _push,
+          headSha: '869bf2a0000000000000000000000000000000000',
+          headAt: _t('2026-12-04T19:20:55Z'),
+          headRan: true,
+          queued: [
+            _queued('CodeQL', '2026-11-24T23:32:40Z', 'dynamic'),
+            _queued('Unit', '2026-12-06T10:00:00Z'),
+          ],
+        ),
+      );
+      expect(ciWarnings(status, now).map((w) => w.message), [
+        'Unit (push) queued for 8h',
+      ]);
     });
 
     test('riverpod: Integration queued since 11-25', () {

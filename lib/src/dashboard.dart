@@ -316,6 +316,11 @@ const pushGrace = Duration(minutes: 30);
 /// hour or two.
 const queueStuck = Duration(hours: 3);
 
+/// The event of runs that GitHub starts and manages itself: CodeQL default
+/// setup, Dependabot, Pages. The run APIs can't cancel or delete them, so a
+/// stuck one is not a warning anyone can act on.
+const githubManagedEvent = 'dynamic';
+
 /// The longest gap between two times [cron] fires, roughly: a day, unless it
 /// fires on some days of the week (7 days), of the month (31) or months
 /// (366).
@@ -409,6 +414,7 @@ List<CiWarning> ciWarnings(PackageStatus status, DateTime now) {
     );
   }
   for (final run in activity.queued) {
+    if (run.event == githubManagedEvent) continue;
     if (now.difference(run.createdAt) < queueStuck) continue;
     warnings.add(
       CiWarning(
