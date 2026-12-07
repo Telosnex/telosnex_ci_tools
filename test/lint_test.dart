@@ -211,10 +211,17 @@ jobs:
 
   group('allowed-actions', () {
     for (final sub in ['restore', 'save']) {
-      test('actions/cache/$sub', () {
+      test('actions/cache/$sub at the allowed commit', () {
         final text = _workflow(
           job:
-              '      - uses: actions/cache/$sub@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n',
+              '      - uses: actions/cache/$sub@$kAllowedCacheSubactionSha # v6.1.0\n',
+        );
+        expect(_rules('native_release.yml', text), isEmpty);
+      });
+      test('actions/cache/$sub at another commit', () {
+        final text = _workflow(
+          job:
+              '      - uses: actions/cache/$sub@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n',
         );
         expect(_rules('native_release.yml', text), ['allowed-actions']);
       });

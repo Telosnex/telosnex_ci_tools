@@ -517,7 +517,12 @@ final _versionComment = RegExp(r'^\s*#\s*v?\d+(\.\d+)*\b');
 final _driveTarget = RegExp(r'(?:--target[ =]|\s-t\s+)(\S+\.dart)');
 final _plainTest = RegExp(r'^\s*test\(');
 final _pipeToTee = RegExp(r'\|\s*tee\b');
-final _cacheSubaction = RegExp(r'^actions/cache/(restore|save)@');
+final _cacheSubaction = RegExp(r'^actions/cache/(restore|save)@([0-9a-f]+)');
+
+/// The commit of actions/cache/restore and actions/cache/save that the
+/// Telosnex allow list has (v6.1.0). The allow list has actions/cache at any
+/// commit, but the subactions only at this one.
+const kAllowedCacheSubactionSha = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
 final _flutterClone = RegExp(r'github\.com/flutter/flutter(\.git)?\b');
 
 void _lintLines(String text, void Function(int, String, String) add) {
@@ -554,13 +559,12 @@ void _lintLines(String text, void Function(int, String, String) add) {
         );
       }
       final subaction = _cacheSubaction.firstMatch(ref);
-      if (subaction != null) {
+      if (subaction != null && subaction[2] != kAllowedCacheSubactionSha) {
         add(
           i + 1,
           'allowed-actions',
-          'Use actions/cache, not actions/cache/${subaction[1]}. The '
-              'Telosnex allow list has only actions/cache: the run fails at '
-              'startup.',
+          'The Telosnex allow list has actions/cache/${subaction[1]} only at '
+              '$kAllowedCacheSubactionSha (v6.1.0): the run fails at startup.',
         );
       }
       if (ref.startsWith('subosito/flutter-action')) {
