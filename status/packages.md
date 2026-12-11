@@ -20,7 +20,7 @@ The Telosnex repositories that use Kiln or telosnex_ci_tools on their default br
 | [fonnx](https://github.com/Telosnex/fonnx) | ✅ | ✅ |
 | [google_fonts](https://github.com/Telosnex/google_fonts) | — | ✅ |
 | [highlight_fork](https://github.com/Telosnex/highlight_fork) | — | ✅ |
-| [image_ffmpeg](https://github.com/Telosnex/image_ffmpeg) | ✅ | ✅ |
+| [image_ffmpeg](https://github.com/Telosnex/image_ffmpeg) | — | ✅ |
 | [irondash](https://github.com/Telosnex/irondash) | — | ✅ |
 | [kiln](https://github.com/Telosnex/kiln) | — | ✅ |
 | [lame](https://github.com/Telosnex/lame) | ✅ | ✅ |
