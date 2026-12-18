@@ -144,19 +144,24 @@ runs:
           echo "::group::$target"
           # Gradle downloads dependencies with no retry, some through GitHub
           # releases (the wrapper's distribution, Kotlin), which sometimes
-          # answer 504: try again after a download failure.
+          # answer 504. A download of an SDK package (the NDK) can also be
+          # damaged: "Archive is not a ZIP archive". Try again after a
+          # download failure.
           for try in 1 2 3 4; do
             rc=0
             # shellcheck disable=SC2086 # BUILD_ARGS splits on spaces.
             flutter build apk --debug --target-platform "$TARGET_PLATFORM" -t "$target" $BUILD_ARGS 2>&1 \
               | tee "$RUNNER_TEMP/flutter-build.txt" || rc=$?
             (( rc == 0 )) && break
-            if (( try == 4 )) || ! grep -qE 'error while downloading artifacts from the network|(HTTP response code:|status code) 5[0-9][0-9]' "$RUNNER_TEMP/flutter-build.txt"; then
+            if (( try == 4 )) || ! grep -qE 'error while downloading artifacts from the network|(HTTP response code:|status code) 5[0-9][0-9]|Archive is not a ZIP archive' "$RUNNER_TEMP/flutter-build.txt"; then
               echo "::endgroup::"
               echo "::error::$target: flutter build apk failed."
               exit "$rc"
             fi
             echo "::warning::$target: a Gradle download failed (try $try); building again in 60 s."
+            # The SDK installer keeps its downloads here and can resume a
+            # damaged one: download it again.
+            rm -rf "$ANDROID_HOME/.temp"
             sleep 60
           done
           echo "::endgroup::"
