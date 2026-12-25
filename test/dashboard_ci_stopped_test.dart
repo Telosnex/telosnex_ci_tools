@@ -339,6 +339,39 @@ void main() {
       expect(_kinds(status, _t('2026-12-06T18:30:00Z')), ['queued']);
     });
 
+    test('a queued scheduled run: none once a newer scheduled run exists', () {
+      // fllama_cpp, 2026-12-07: GitHub lost the run; it can't be cancelled.
+      PackageStatus status(
+        String lastRunAt, {
+        String file = 'codeql.yml',
+        String event = 'schedule',
+      }) => _status(
+        'fllama_cpp',
+        CiActivity(
+          scheduled: [_scheduled('codeql.yml', lastRunAt, cron: '0 3 * * 1')],
+          queued: [
+            QueuedRun(
+              name: 'CodeQL',
+              file: file,
+              event: event,
+              createdAt: _t('2026-12-07T19:12:41Z'),
+              url: 'https://x/codeql',
+            ),
+          ],
+        ),
+      );
+      final later = _t('2026-12-25T17:00:00Z');
+      const newer = '2026-12-21T15:10:36Z';
+      expect(_kinds(status(newer), later), isEmpty);
+      // Still the newest scheduled run, another workflow, or a push.
+      expect(
+        _kinds(status('2026-12-07T19:12:41Z'), _t('2026-12-08T00:00:00Z')),
+        ['queued'],
+      );
+      expect(_kinds(status(newer, file: 'unit.yml'), later), ['queued']);
+      expect(_kinds(status(newer, event: 'push'), later), ['queued']);
+    });
+
     test('no activity read: no warning, no box', () {
       final status = PackageStatus(
         const DashboardPackage(repo: 'Telosnex/a'),

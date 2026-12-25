@@ -262,9 +262,13 @@ final class QueuedRun {
     required this.event,
     required this.createdAt,
     required this.url,
+    this.file,
   });
 
   final String name;
+
+  /// Its workflow file; names are not unique in a repository.
+  final String? file;
   final String event;
   final DateTime createdAt;
   final String url;
@@ -416,6 +420,17 @@ List<CiWarning> ciWarnings(PackageStatus status, DateTime now) {
   for (final run in activity.queued) {
     if (run.event == githubManagedEvent) continue;
     if (now.difference(run.createdAt) < queueStuck) continue;
+    // GitHub can lose a run: it stays queued with no jobs, and cancel and
+    // delete both fail. A newer scheduled run replaces it, and warns itself
+    // if it also gets stuck.
+    if (run.event == 'schedule' &&
+        activity.scheduled.any(
+          (workflow) =>
+              workflow.file == run.file &&
+              (workflow.lastRunAt?.isAfter(run.createdAt) ?? false),
+        )) {
+      continue;
+    }
     warnings.add(
       CiWarning(
         'queued',

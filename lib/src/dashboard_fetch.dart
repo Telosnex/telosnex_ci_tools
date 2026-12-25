@@ -844,6 +844,7 @@ Future<CiActivity> _activity(
     for (final run in queuedRuns)
       QueuedRun(
         name: run['name'] as String? ?? '',
+        file: _fileOf(run),
         event: run['event'] as String? ?? '',
         createdAt: DateTime.parse(run['created_at'] as String),
         url: run['html_url'] as String,
