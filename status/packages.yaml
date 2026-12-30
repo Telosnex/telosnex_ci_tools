@@ -44,6 +44,13 @@ packages:
   - repo: Telosnex/riverpod
     checks: []
     releases: []
+    schedule_recovery:
+      integration.yml:
+        changed_at: '2026-12-30T17:40:57Z'
+        next_run_at: '2026-12-31T06:41:00Z'
+      upstream_watch.yml:
+        changed_at: '2026-12-30T17:40:57Z'
+        next_run_at: '2026-12-31T07:43:00Z'
   # Kiln; check_and_lint.yml has the Rust checks.
   - repo: Telosnex/super_native_extensions
     checks: [kiln_check.yml, check_and_lint.yml]
@@ -76,6 +83,13 @@ packages:
   - repo: Telosnex/flutter_local_notifications
     checks: []
     releases: []
+    schedule_recovery:
+      integration.yml:
+        changed_at: '2026-12-30T17:40:45Z'
+        next_run_at: '2026-12-31T04:19:00Z'
+      upstream_watch.yml:
+        changed_at: '2026-12-30T17:40:45Z'
+        next_run_at: '2026-12-31T07:29:00Z'
   - repo: Telosnex/auto_updater
     checks: []
     releases: []
@@ -103,6 +117,13 @@ packages:
   - repo: Telosnex/pdfrx
     checks: []
     releases: []
+    schedule_recovery:
+      integration.yml:
+        changed_at: '2026-12-30T17:40:53Z'
+        next_run_at: '2026-12-31T06:29:00Z'
+      upstream_watch.yml:
+        changed_at: '2026-12-30T17:40:53Z'
+        next_run_at: '2026-12-31T07:37:00Z'
   - repo: Telosnex/flutter_tts
     checks: []
     releases: []
@@ -118,6 +139,13 @@ packages:
   - repo: Telosnex/flutter_secure_storage
     checks: []
     releases: []
+    schedule_recovery:
+      integration.yml:
+        changed_at: '2026-12-30T17:40:49Z'
+        next_run_at: '2026-12-31T04:43:00Z'
+      upstream_watch.yml:
+        changed_at: '2026-12-30T17:40:49Z'
+        next_run_at: '2026-12-31T07:31:00Z'
   - repo: Telosnex/kiln
     checks: []
     releases: []
