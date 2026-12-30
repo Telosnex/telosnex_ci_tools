@@ -37,10 +37,53 @@ List<DashboardPackage> readDashboardConfig(String yaml) {
             upstreamWatchWorkflow,
           }.toList(),
           releases: files(entry, 'releases') ?? const ['kiln_release.yml'],
+          scheduleRecovery: _readScheduleRecovery(entry),
         )
       else
         throw FormatException('packages.yaml: $entry has no repo.'),
   ];
+}
+
+Map<String, ScheduleRecovery> _readScheduleRecovery(YamlMap package) {
+  final raw = package['schedule_recovery'];
+  if (raw == null) return const {};
+  final repo = package['repo'];
+  if (raw is! YamlMap) {
+    throw FormatException(
+      'packages.yaml: $repo schedule_recovery must be a map.',
+    );
+  }
+  DateTime utc(String file, Object? value, String field) {
+    final parsed = value is String && value.endsWith('Z')
+        ? DateTime.tryParse(value)
+        : null;
+    if (parsed == null) {
+      throw FormatException(
+        'packages.yaml: $repo $file $field must be a UTC timestamp ending in Z.',
+      );
+    }
+    return parsed;
+  }
+
+  final repairs = <String, ScheduleRecovery>{};
+  for (final entry in raw.entries) {
+    final file = entry.key;
+    final config = entry.value;
+    if (file is! String || config is! YamlMap) {
+      throw FormatException(
+        'packages.yaml: $repo invalid schedule_recovery entry: $file.',
+      );
+    }
+    final changedAt = utc(file, config['changed_at'], 'changed_at');
+    final nextRunAt = utc(file, config['next_run_at'], 'next_run_at');
+    if (!nextRunAt.isAfter(changedAt)) {
+      throw FormatException(
+        'packages.yaml: $repo $file next_run_at must follow changed_at.',
+      );
+    }
+    repairs[file] = ScheduleRecovery(changedAt, nextRunAt);
+  }
+  return repairs;
 }
 
 /// Added to the checks of every package; dropped where it is absent.

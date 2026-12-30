@@ -101,12 +101,7 @@ Future<void> main(List<String> arguments) async {
       '${const JsonEncoder.withIndent('  ').convert({
         'version': 1,
         'updatedAt': now.toUtc().toIso8601String(),
-        'packages': [
-          for (final status in shown) {
-              ...status.toJson(),
-              'warnings': [for (final w in ciWarnings(status, now)) w.toJson()],
-            },
-        ],
+        'packages': [for (final status in shown) _packageJson(status, now)],
         'published': [...?published?.map((p) => p.toJson())],
       })}\n',
     );
@@ -130,4 +125,23 @@ Future<void> main(List<String> arguments) async {
       stderr.writeln('${prefix}Kept $packagesMd: a package could not be read.');
     }
   }
+}
+
+Map<String, Object?> _packageJson(PackageStatus status, DateTime now) {
+  final awaiting = status.awaitingSchedules(now).toList();
+  return {
+    ...status.toJson(),
+    'warnings': [
+      for (final warning in ciWarnings(status, now)) warning.toJson(),
+    ],
+    if (awaiting.isNotEmpty)
+      'awaitingSchedules': [
+        for (final workflow in awaiting)
+          {
+            'workflow': workflow.file,
+            'deadline': status.package.scheduleRecovery[workflow.file]!.deadline
+                .toIso8601String(),
+          },
+      ],
+  };
 }

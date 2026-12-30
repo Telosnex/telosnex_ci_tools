@@ -74,11 +74,7 @@ void main() {
       // deleted, so they don't warn.
       expect(_kinds(status, now), ['schedule', 'schedule', 'push']);
       final messages = ciWarnings(status, now).map((w) => w.message).toList();
-      expect(
-        messages[0],
-        'Integration: no scheduled run in 14d; '
-        'is Actions off?',
-      );
+      expect(messages[0], 'Integration: no scheduled run in 14d');
       expect(
         messages[2],
         '`master` 869bf2a, committed 46h ago, has no run of integration.yml, '
@@ -222,8 +218,7 @@ void main() {
       expect(
         box,
         contains(
-          '> - **pdfrx** · [Upstream watch: no scheduled run in 11d; is '
-          'Actions off?](https://github.com/Telosnex/pdfrx/actions/workflows/'
+          '> - **pdfrx** · [Upstream watch: no scheduled run in 11d](https://github.com/Telosnex/pdfrx/actions/workflows/'
           'upstream_watch.yml)\n',
         ),
       );
@@ -380,6 +375,100 @@ void main() {
       );
       expect(ciWarnings(status, now), isEmpty);
       expect(renderDashboard([status], now), isNot(contains('[!WARNING]')));
+    });
+  });
+
+  group('schedule recovery', () {
+    const config = '''
+packages:
+  - repo: Telosnex/pdfrx
+    schedule_recovery:
+      integration.yml:
+        changed_at: '2026-12-06T18:00:00Z'
+        next_run_at: '2026-12-07T06:23:00Z'
+''';
+    final package = readDashboardConfig(
+      config,
+    ).single.withoutCheck(upstreamWatchWorkflow);
+    final deadline = _t('2026-12-08T06:23:00Z');
+    PackageStatus status({
+      String? last = '2026-12-01T06:23:00Z',
+      String state = 'active',
+    }) => PackageStatus(
+      package,
+      'master',
+      const {},
+      activity: CiActivity(
+        scheduled: [
+          _scheduled('integration.yml', last, state: state),
+          _scheduled('upstream_watch.yml', '2026-12-02T06:23:00Z'),
+        ],
+        headSha: 'bbbbbbb',
+        headAt: _t('2026-12-06T16:00:00Z'),
+        headRan: false,
+        pushWorkflows: _push,
+        queued: [_queued('Unit', '2026-12-06T10:00:00Z')],
+      ),
+    );
+
+    test('shows only the repaired workflow outside the warning box', () {
+      final now = deadline.subtract(const Duration(seconds: 1));
+      expect(_kinds(status(), now), ['schedule', 'push', 'queued']);
+      final markdown = renderDashboard([status()], now);
+      final section = markdown.indexOf('## Awaiting scheduled run');
+      expect(section, greaterThan(0));
+      expect(
+        markdown.substring(0, section),
+        contains('Upstream watch: no scheduled run'),
+      );
+      expect(markdown.substring(0, section), isNot(contains('Integration')));
+      expect(markdown.substring(section), contains('[Integration]'));
+    });
+
+    test('warns at the deadline, even without any prior run', () {
+      final missing = status(last: null);
+      expect(missing.awaitingSchedules(deadline), isEmpty);
+      expect(
+        ciWarnings(missing, deadline).first.message,
+        contains('Integration: no scheduled run after the cron change'),
+      );
+    });
+
+    test('a scheduled run ends the wait, then normal staleness applies', () {
+      final ran = status(last: '2026-12-07T13:00:00Z');
+      expect(ran.awaitingSchedules(deadline), isEmpty);
+      expect(_kinds(ran, deadline), ['schedule', 'push', 'queued']);
+      expect(_kinds(ran, deadline.add(const Duration(days: 2))), [
+        'schedule',
+        'schedule',
+        'push',
+        'queued',
+      ]);
+    });
+
+    test('does not hide a disabled schedule or start before the change', () {
+      final now = _t('2026-12-07T00:00:00Z');
+      final disabled = status(state: 'disabled_inactivity');
+      expect(disabled.awaitingSchedules(now), isEmpty);
+      expect(
+        ciWarnings(disabled, now).first.message,
+        contains('enable the workflow'),
+      );
+      final before = _t('2026-12-06T17:59:59Z');
+      expect(status().awaitingSchedules(before), isEmpty);
+      expect(
+        ciWarnings(status(), before).first.message,
+        startsWith('Integration:'),
+      );
+    });
+
+    test('rejects an expected run before the change', () {
+      expect(
+        () => readDashboardConfig(
+          config.replaceFirst('2026-12-07T06:23:00Z', '2026-12-06T06:23:00Z'),
+        ),
+        throwsFormatException,
+      );
     });
   });
 

@@ -13,6 +13,16 @@
 #             added; a package without it shows nothing for it.
 #   releases: release workflow files, newest run on any branch.
 #             Default: [kiln_release.yml].
+#   schedule_recovery: Optional, only after a cron change lands on the
+#             default branch. Map the workflow file to changed_at (when it
+#             landed) and next_run_at (the first cron tick after it landed),
+#             both UTC ISO timestamps ending in Z. Example:
+#               integration.yml:
+#                 changed_at: '2026-12-30T17:00:00Z'
+#                 next_run_at: '2026-12-31T04:19:00Z'
+#             A schedule run after changed_at ends the wait; if there is no
+#             run by next_run_at plus 24 hours, the dashboard warns again.
+#             Remove the entry after verifying recovery.
 # Only public repositories: the views are public.
 packages:
   - repo: Telosnex/fllama_cpp

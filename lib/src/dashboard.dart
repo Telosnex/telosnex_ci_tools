@@ -9,6 +9,7 @@ final class DashboardPackage {
     this.tests = const ['unit.yml', 'integration.yml'],
     this.checks = const ['kiln_check.yml'],
     this.releases = const ['kiln_release.yml'],
+    this.scheduleRecovery = const {},
   });
 
   /// owner/name.
@@ -24,6 +25,9 @@ final class DashboardPackage {
   /// Release workflow files: their newest run on any branch.
   final List<String> releases;
 
+  /// One-time schedule repairs, keyed by workflow file.
+  final Map<String, ScheduleRecovery> scheduleRecovery;
+
   /// This package without the check [file].
   DashboardPackage withoutCheck(String file) => DashboardPackage(
     repo: repo,
@@ -33,7 +37,24 @@ final class DashboardPackage {
         if (c != file) c,
     ],
     releases: releases,
+    scheduleRecovery: scheduleRecovery,
   );
+}
+
+/// A cron change already on the default branch and its first expected run.
+final class ScheduleRecovery {
+  const ScheduleRecovery(this.changedAt, this.nextRunAt);
+
+  final DateTime changedAt;
+  final DateTime nextRunAt;
+
+  DateTime get deadline => nextRunAt.add(scheduleSlack);
+
+  bool unverified(ScheduledWorkflow workflow, DateTime now) =>
+      workflow.state == 'active' &&
+      workflow.crons.isNotEmpty &&
+      !now.isBefore(changedAt) &&
+      !(workflow.lastRunAt?.isAfter(changedAt) ?? false);
 }
 
 /// A finished job of a run, as the dashboard keeps it.
@@ -380,6 +401,20 @@ List<CiWarning> ciWarnings(PackageStatus status, DateTime now) {
       continue;
     }
     if (workflow.crons.isEmpty) continue;
+    final recovery = status.package.scheduleRecovery[workflow.file];
+    if (recovery != null && recovery.unverified(workflow, now)) {
+      if (!now.isBefore(recovery.deadline)) {
+        warnings.add(
+          CiWarning(
+            'schedule',
+            '${workflow.name}: no scheduled run after the cron change '
+                'by ${recovery.deadline.toIso8601String()}',
+            workflowUrl,
+          ),
+        );
+      }
+      continue;
+    }
     final period = workflow.crons
         .map(cronPeriod)
         .reduce((a, b) => a < b ? a : b);
@@ -392,9 +427,8 @@ List<CiWarning> ciWarnings(PackageStatus status, DateTime now) {
         'schedule',
         workflow.lastRunAt == null
             ? '${workflow.name}: no scheduled run since it was added '
-                  '${_age(last, now)} ago; is Actions off?'
-            : '${workflow.name}: no scheduled run in ${_age(last, now)}; '
-                  'is Actions off?',
+                  '${_age(last, now)} ago'
+            : '${workflow.name}: no scheduled run in ${_age(last, now)}',
         workflowUrl,
       ),
     );
@@ -483,6 +517,17 @@ final class PackageStatus {
 
   /// By workflow file. Missing: the workflow has no finished run.
   final Map<String, DashboardRun> runs;
+
+  Iterable<ScheduledWorkflow> awaitingSchedules(DateTime now) sync* {
+    for (final workflow in activity?.scheduled ?? const <ScheduledWorkflow>[]) {
+      final recovery = package.scheduleRecovery[workflow.file];
+      if (recovery != null &&
+          recovery.unverified(workflow, now) &&
+          now.isBefore(recovery.deadline)) {
+        yield workflow;
+      }
+    }
+  }
 
   /// Why the package could not be read, or null.
   final String? error;
@@ -637,6 +682,7 @@ String renderDashboard(
     ..writeln('Updated ${updatedAt(now)}.')
     ..writeln();
   _stoppedSection(out, packages, now);
+  _awaitingSchedulesSection(out, packages, now);
   out
     ..writeln(
       '✅ passed · ❌ failed · 🚫 cancelled · ⏭️ skipped · ⏳ running · '
@@ -761,11 +807,31 @@ void _stoppedSection(
     ..writeln('> [!WARNING]')
     ..writeln(
       '> **CI stopped?** A schedule that no longer runs, a push that started '
-      'no run, or a run that no runner takes: often Actions turned off in '
-      'the repository (Settings → Actions → General). Turn it on, cancel '
-      'the stuck runs, and run the workflows again.',
+      'no run, or a run that no runner takes. Check Actions settings and '
+      'workflow state. A manual run does not verify a schedule.',
     )
     ..writeln('>');
+  rows.forEach(out.writeln);
+  out.writeln();
+}
+
+void _awaitingSchedulesSection(
+  StringBuffer out,
+  List<PackageStatus> packages,
+  DateTime now,
+) {
+  final rows = [
+    for (final status in packages)
+      for (final workflow in status.awaitingSchedules(now))
+        '- **${status.package.name}** · [${workflow.name}]('
+            'https://github.com/${status.package.repo}/actions/workflows/'
+            '${workflow.file}) · deadline '
+            '${status.package.scheduleRecovery[workflow.file]!.deadline.toIso8601String()}',
+  ];
+  if (rows.isEmpty) return;
+  out
+    ..writeln('## Awaiting scheduled run')
+    ..writeln();
   rows.forEach(out.writeln);
   out.writeln();
 }
