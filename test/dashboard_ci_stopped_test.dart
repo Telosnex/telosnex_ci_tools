@@ -394,10 +394,11 @@ packages:
     PackageStatus status({
       String? last = '2026-12-01T06:23:00Z',
       String state = 'active',
+      Map<String, DashboardRun> runs = const {},
     }) => PackageStatus(
       package,
       'master',
-      const {},
+      runs,
       activity: CiActivity(
         scheduled: [
           _scheduled('integration.yml', last, state: state),
@@ -423,6 +424,65 @@ packages:
       );
       expect(markdown.substring(0, section), isNot(contains('Integration')));
       expect(markdown.substring(section), contains('[Integration]'));
+      expect(
+        markdown.substring(section),
+        contains('deadline 2026-12-08 6:23 AM UTC (2026-12-07 10:23 PM PST)'),
+      );
+    });
+
+    test('recovery is between Failing and Cancelled', () {
+      final now = deadline.subtract(const Duration(minutes: 1));
+      DashboardRun run(String file, String name, String conclusion) =>
+          DashboardRun(
+            workflowFile: file,
+            workflowName: name,
+            branch: 'master',
+            sha: 'abcdef0123456789',
+            event: 'push',
+            conclusion: conclusion,
+            url: 'https://x/$file',
+            finishedAt: now,
+            jobs: [],
+          );
+      final markdown = renderDashboard([
+        status(
+          runs: {
+            'unit.yml': run('unit.yml', 'Unit', 'failure'),
+            'integration.yml': run(
+              'integration.yml',
+              'Integration',
+              'cancelled',
+            ),
+          },
+        ),
+      ], now);
+      expect(
+        RegExp(
+          r'^## (.+)$',
+          multiLine: true,
+        ).allMatches(markdown).map((heading) => heading.group(1)),
+        ['pub.dev', 'Failing', 'Awaiting scheduled run', 'Cancelled'],
+      );
+    });
+
+    test('formats deadlines in Pacific daylight time in summer', () {
+      final summer = readDashboardConfig(
+        config.replaceAll('-12-', '-07-'),
+      ).single;
+      final markdown = renderDashboard([
+        PackageStatus(
+          summer,
+          'master',
+          const {},
+          activity: CiActivity(
+            scheduled: [_scheduled('integration.yml', null)],
+          ),
+        ),
+      ], _t('2026-07-07T06:30:00Z'));
+      expect(
+        markdown,
+        contains('2026-07-08 6:23 AM UTC (2026-07-07 11:23 PM PDT)'),
+      );
     });
 
     test('warns at the deadline, even without any prior run', () {
@@ -430,7 +490,8 @@ packages:
       expect(missing.awaitingSchedules(deadline), isEmpty);
       expect(
         ciWarnings(missing, deadline).first.message,
-        contains('Integration: no scheduled run after the cron change'),
+        'Integration: no scheduled run after the cron change '
+        'by 2026-12-08 6:23 AM UTC (2026-12-07 10:23 PM PST)',
       );
     });
 

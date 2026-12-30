@@ -408,7 +408,7 @@ List<CiWarning> ciWarnings(PackageStatus status, DateTime now) {
           CiWarning(
             'schedule',
             '${workflow.name}: no scheduled run after the cron change '
-                'by ${recovery.deadline.toIso8601String()}',
+                'by ${_deadlineAt(recovery.deadline)}',
             workflowUrl,
           ),
         );
@@ -639,8 +639,13 @@ String _otherRunCell(
 
 /// [now] in Pacific time (PDT or PST, whichever is in force) and UTC, on a
 /// 12-hour clock: `2026-10-29 3:11 AM PDT (10:11 AM UTC)`.
-String updatedAt(DateTime now) {
-  final utc = now.toUtc();
+String updatedAt(DateTime now) => _formatDashboardTime(now);
+
+String _deadlineAt(DateTime time) =>
+    _formatDashboardTime(time, showUtcDate: true);
+
+String _formatDashboardTime(DateTime time, {bool showUtcDate = false}) {
+  final utc = time.toUtc();
   // US daylight time: from 2:00 PST on the second Sunday of March to 2:00
   // PDT (9:00 UTC) on the first Sunday of November.
   DateTime sunday(int month, int nth) {
@@ -655,8 +660,11 @@ String updatedAt(DateTime now) {
   String hm(DateTime t) =>
       '${(t.hour + 11) % 12 + 1}:${t.minute.toString().padLeft(2, '0')} '
       '${t.hour < 12 ? 'AM' : 'PM'}';
-  final date = local.toIso8601String().substring(0, 10);
-  return '$date ${hm(local)} ${daylight ? 'PDT' : 'PST'} (${hm(utc)} UTC)';
+  String date(DateTime t) => t.toIso8601String().substring(0, 10);
+  final pacific = '${date(local)} ${hm(local)} ${daylight ? 'PDT' : 'PST'}';
+  return showUtcDate
+      ? '${date(utc)} ${hm(utc)} UTC ($pacific)'
+      : '$pacific (${hm(utc)} UTC)';
 }
 
 /// The dashboard: every test cell, failing and cancelled runs, then the
@@ -682,7 +690,6 @@ String renderDashboard(
     ..writeln('Updated ${updatedAt(now)}.')
     ..writeln();
   _stoppedSection(out, packages, now);
-  _awaitingSchedulesSection(out, packages, now);
   out
     ..writeln(
       '✅ passed · ❌ failed · 🚫 cancelled · ⏭️ skipped · ⏳ running · '
@@ -826,17 +833,17 @@ void _awaitingSchedulesSection(
         '- **${status.package.name}** · [${workflow.name}]('
             'https://github.com/${status.package.repo}/actions/workflows/'
             '${workflow.file}) · deadline '
-            '${status.package.scheduleRecovery[workflow.file]!.deadline.toIso8601String()}',
+            '${_deadlineAt(status.package.scheduleRecovery[workflow.file]!.deadline)}',
   ];
   if (rows.isEmpty) return;
   out
+    ..writeln()
     ..writeln('## Awaiting scheduled run')
     ..writeln();
   rows.forEach(out.writeln);
-  out.writeln();
 }
 
-/// The Failing and Cancelled sections, at the bottom of the dashboard.
+/// Failing runs, schedule recovery, and cancelled runs, in that order.
 void _statusSections(
   StringBuffer out,
   List<PackageStatus> packages,
@@ -900,6 +907,7 @@ void _statusSections(
   }
 
   section('Failing', null, failing);
+  _awaitingSchedulesSection(out, packages, now);
   section(
     'Cancelled',
     'No job failed, but GitHub cancelled these, often because no runner '
